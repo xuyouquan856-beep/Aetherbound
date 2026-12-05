@@ -53,11 +53,10 @@ describe("ScanReviewService", () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  async function insertInventory(name: string, content: string, format: "txt" | "epub" = "txt") {
+  async function insertInventory(name: string, content: string, format: "txt" | "epub" = "txt", id: string = randomUUID()) {
     const path = join(rootDir, name);
     await writeFile(path, content);
     const fp = await quickFingerprint(path);
-    const id = randomUUID();
     opened.db.prepare(
       `INSERT INTO file_inventory(id, root_id, relative_path, format, file_size, modified_at, inventory_status, metadata_state, resolution_state, updated_at, quick_fingerprint_version, quick_fingerprint, metadata_json)
        VALUES (?, ?, ?, ?, ?, ?, 'discovered', 'ready', 'ready', ?, ?, ?, ?)`,
@@ -96,6 +95,7 @@ describe("ScanReviewService", () => {
 
   function makeService(importerOverrides: {
     importMixedFiles?: (files: ReadonlyArray<{ path: string; format: string }>) => Promise<LibraryImportItemResult[]>;
+    failTrashFor?: string;
   } = {}) {
     const books = {
       listBooks: async () => [],
@@ -117,6 +117,7 @@ describe("ScanReviewService", () => {
         quickFingerprint,
         fullContentHash,
         trash: async (_root, path) => {
+          if (path === importerOverrides.failTrashFor) throw new Error("recycle bin unavailable");
           trashed.push(path);
           return "recycle-bin";
         },
@@ -129,10 +130,32 @@ describe("ScanReviewService", () => {
     return { service, importer };
   }
 
-  async function makeDuplicatePair() {
+  it.each([199, 200, 201, 500, 501, 5000, 5002])("reports and resolves all %i files across inventory pages", (count) => {
+    const insert = opened.db.prepare(`INSERT INTO file_inventory
+      (id, root_id, relative_path, format, file_size, modified_at, inventory_status, updated_at)
+      VALUES (?, ?, ?, 'txt', 12, 'now', 'discovered', 'now')`);
+    opened.db.transaction(() => {
+      for (let index = 0; index < count; index++) {
+        const name = `book-${String(index).padStart(5, "0")}`;
+        insert.run(name, rootId, `${name}.txt`);
+      }
+    })();
+    // Mark a book outside most first-page limits to verify that filtering and counts
+    // consult the same full inventory.
+    registerBook(join(rootDir, `book-${String(count - 2).padStart(5, "0")}.txt`), "Imported");
+    const { service } = makeService();
+    expect(service.overview(rootId, rootDir)).toMatchObject({ present: count, inLibrary: 1, unimported: count - 1 });
+    const lastPage = service.listFiles(rootId, rootDir, { limit: 50, offset: count - 2, onlyUnimported: true });
+    const lastId = `book-${String(count - 1).padStart(5, "0")}`;
+    expect(lastPage).toMatchObject({ present: count, inLibrary: 1, total: count - 1, files: [{ inventoryId: lastId }] });
+    expect(service.listUnimportedInventoryIds(rootId, rootDir)).toHaveLength(count - 1);
+  });
+
+  async function makeDuplicatePair(extraCopy = false) {
     const content = `shared ${randomUUID()}`;
     const a = await insertInventory("keep.txt", content);
     const b = await insertInventory("dup.txt", content);
+    const extra = extraCopy ? await insertInventory("dup2.txt", content) : undefined;
     const hash = await fullContentHash(a.path);
     const finding = findings.upsertFinding({
       rootId,
@@ -140,7 +163,7 @@ describe("ScanReviewService", () => {
       kind: "exact_duplicate",
       status: "new",
       confidence: 1,
-      candidateIds: [a.id, b.id],
+      candidateIds: extra ? [a.id, b.id, extra.id] : [a.id, b.id],
       evidence: {
         kind: "exact_duplicate",
         evidenceVersion: 1,
@@ -202,6 +225,18 @@ describe("ScanReviewService", () => {
     expect(findings.getFinding(finding.id)?.status).toBe("stale");
   });
 
+  it("reports partial moves as unfinished in a batch and does not reuse the old finding", async () => {
+    const { b, finding } = await makeDuplicatePair(true);
+    const { service } = makeService({ failTrashFor: b.path });
+    const result = await service.decideBatch(rootId, rootDir, "exact_duplicate", "accept");
+    expect(result).toMatchObject({ applied: 0, failed: 1 });
+    expect(result.summary).toContain("重新扫描");
+    expect(trashed).toHaveLength(1);
+    expect(findings.getFinding(finding.id)?.status).toBe("stale");
+    await service.decideBatch(rootId, rootDir, "exact_duplicate", "accept");
+    expect(trashed).toHaveLength(1);
+  });
+
   it("records a rejection without touching any file", async () => {
     const { finding } = await makeDuplicatePair();
     const { service } = makeService();
@@ -234,9 +269,11 @@ describe("ScanReviewService", () => {
     expect(trashed).toEqual([]);
   });
 
-  it("creates a collection from the imported volumes of a series", async () => {
-    const first = await insertInventory("刀剑神域 第1卷.txt", "第一卷");
-    const second = await insertInventory("刀剑神域 第2卷.txt", "第二卷");
+  it("previews and persists imported series volumes by volume number", async () => {
+    const first = await insertInventory("刀剑神域 第一巻.txt", "第一卷", "txt", "z-first");
+    const second = await insertInventory("刀剑神域 Vol. 2.txt", "第二卷", "txt", "a-second");
+    opened.db.prepare("UPDATE file_inventory SET metadata_json = json_set(metadata_json, '$.title', ?) WHERE id = ?")
+      .run("正文标题", first.id);
     const bookA = registerBook(first.path, "刀剑神域 第1卷");
     const bookB = registerBook(second.path, "刀剑神域 第2卷");
     const finding = findings.upsertFinding({
@@ -262,13 +299,14 @@ describe("ScanReviewService", () => {
     expect(list.findings[0].proposedAction).toMatchObject({
       kind: "create_collection",
       name: "刀剑神域",
-      bookIds: expect.arrayContaining([bookA, bookB]),
+      bookIds: [bookA, bookB],
     });
+    expect(list.findings[0].candidates.map(candidate => candidate.inventoryId)).toEqual([first.id, second.id]);
 
     const result = await service.decide(rootId, rootDir, finding.id, "accept");
 
     expect(result.applied).toBe(true);
-    expect(result.affectedBookIds.sort()).toEqual([bookA, bookB].sort());
+    expect(result.affectedBookIds).toEqual([bookA, bookB]);
     const collections = await new CustomCollectionService(opened.db, {
       listBooks: async () => [],
       getBook: () => {
@@ -276,7 +314,20 @@ describe("ScanReviewService", () => {
       },
     }).list();
     expect(collections.map((c) => c.name)).toEqual(["刀剑神域"]);
+    const filed = opened.db.prepare("SELECT book_id FROM collection_books ORDER BY position").pluck().all();
+    expect(filed).toEqual([bookA, bookB]);
     expect(trashed).toEqual([]);
+  });
+
+  it("preserves selected import order after dropping missing and duplicate book IDs", async () => {
+    const a = await insertInventory("卷一.txt", "卷一");
+    const b = await insertInventory("卷二.txt", "卷二");
+    const selected = [registerBook(a.path, "卷一"), registerBook(b.path, "卷二")].sort().reverse();
+    const { service } = makeService();
+    const collection = await service.prepareCollection("手动选择", undefined);
+    expect(await service.addBooksToCollection(collection.id, [selected[0], "missing", ...selected])).toBe(2);
+    const filed = opened.db.prepare("SELECT book_id FROM collection_books ORDER BY position").pluck().all();
+    expect(filed).toEqual(selected);
   });
 
   it("says so instead of silently doing nothing when no volume is imported yet", async () => {

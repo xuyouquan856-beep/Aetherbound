@@ -1,3 +1,4 @@
+import { appearanceTab } from "./fixtures/reader-controls.js";
 import { expect, test, _electron as electron, type ElectronApplication, type FrameLocator, type Page } from "@playwright/test";
 import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -148,7 +149,9 @@ test("imports EPUB through the isolated foliate runner and restores CFI progress
     const first = await launchReader(dataRoot, epubPath);
     liveApplication = first.application;
     await expect(first.page.getByRole("button", { name: /图书管理员/ })).toHaveCount(0);
-    const cover = first.page.locator("img.book-cover__image");
+    const tile = first.page.getByRole("region", { name: "最近加入" })
+      .getByRole("button", { name: "打开《EPUB 验收书》", exact: true });
+    const cover = tile.locator("img.book-cover__image");
     await expect(cover).toBeVisible();
     await expect(cover).toHaveAttribute("src", /^reader-resource:\/\/publication\//);
     expect(
@@ -156,7 +159,7 @@ test("imports EPUB through the isolated foliate runner and restores CFI progress
     ).toBeGreaterThan(0);
     const coldStartedAt = Date.now();
     await expect(first.page.getByText("EPUB 验收书").first()).toBeVisible();
-    await first.page.getByRole("button", { name: "打开《EPUB 验收书》" }).click();
+    await tile.click();
     const runner = first.page.frameLocator('iframe[title="EPUB 正文"]');
     await expect(runner.locator("html")).toHaveAttribute("data-ready", "true");
     await expect(first.page.locator(".reader-transition-stage"))
@@ -192,14 +195,17 @@ test("imports EPUB through the isolated foliate runner and restores CFI progress
     await expect(first.page.getByRole("complementary", { name: "目录" })).toHaveAttribute("data-open", "true");
     await expect(first.page.locator(".reader-stage")).toHaveCSS("filter", "none");
     const stageWithPanel = await first.page.locator(".reader-stage").boundingBox();
-    expect(stageWithPanel?.width).toBe(stageBeforePanel?.width);
+    expect(stageWithPanel?.width).toBe((stageBeforePanel?.width ?? 0) - 304);
     await first.page.getByRole("button", { name: /第一章/ }).click();
     await expect(runner.locator("html")).toHaveAttribute("data-spine-index", "0");
     await first.page.keyboard.press("KeyV");
     await expect(first.page.getByRole("complementary", { name: "阅读外观" })).toHaveAttribute("data-open", "true");
 
     await expect.poll(() => publicationElementIsInViewport(runner, "#anchor")).toBe(true);
+    await first.application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setSize(1800,1000));
+    await expect.poll(()=>runner.locator("html").evaluate(()=>(document.querySelector("foliate-view") as any).renderer.getAttribute("max-column-count"))).toBe("2");
     const layoutBefore = await runner.locator("html").getAttribute("data-layout-transaction");
+    await appearanceTab(first.page,"排版");
     await first.page.getByRole("button", { name: "单栏阅读" }).click();
     await expect.poll(() => runner.locator("html").getAttribute("data-layout-transaction"))
       .not.toBe(layoutBefore);
@@ -231,8 +237,9 @@ test("imports EPUB through the isolated foliate runner and restores CFI progress
     });
     await expect(runner.locator("html")).toHaveAttribute("data-spine-index", "1");
     await expect(first.page.getByTestId("reader-hints")).not.toContainText("计算中");
-    await expect(first.page.getByRole("button", { name: "返回链接原处" })).toBeEnabled();
-    await first.page.getByRole("button", { name: "返回链接原处" }).click();
+    const returnToLink = first.page.getByRole("button", { name: "返回刚才的位置", exact: true });
+    await expect(returnToLink).toBeEnabled();
+    await returnToLink.click();
     await expect(runner.locator("html")).toHaveAttribute("data-spine-index", "0");
     await expect(first.page.getByRole("button", { name: "再次前进" })).toBeEnabled();
     await first.page.getByRole("button", { name: "再次前进" }).click();
@@ -251,6 +258,7 @@ test("imports EPUB through the isolated foliate runner and restores CFI progress
     expect(vertical.className).toBe("vertical");
 
     const typographyTransaction = await runner.locator("html").getAttribute("data-layout-transaction");
+    await first.page.getByText("精细间距与粗细",{exact:true}).click();
     await first.page.getByRole("slider", { name: "段间距" }).fill("0.8");
     await first.page.getByRole("slider", { name: "字距" }).fill("0.06");
     await first.page.getByRole("button", { name: "取消首行缩进" }).click();
@@ -272,6 +280,7 @@ test("imports EPUB through the isolated foliate runner and restores CFI progress
     expect(typography.letterSpacing).not.toBe("normal");
     expect(typography.marginBlockEnd).not.toBe("0px");
 
+    await appearanceTab(first.page,"常用");
     await first.page.getByRole("button", { name: "滚动阅读" }).click();
     await expect(runner.locator("html")).toHaveAttribute("data-flow", "scrolled");
     await first.page.getByRole("button", { name: "夜间主题" }).click();
@@ -279,7 +288,9 @@ test("imports EPUB through the isolated foliate runner and restores CFI progress
     const brightness = first.page.getByRole("slider", { name: "亮度" });
     await brightness.fill("95");
     await expect(brightness).toHaveValue("95");
-    await expect(first.page.getByTestId("reader-brightness")).toHaveAttribute("style", /--reader-dim: 0\.05/);
+    await expect(first.page.getByTestId("reader-brightness")).toHaveAttribute("style", /--reader-dim: 0\.036/);
+    await appearanceTab(first.page,"更多");
+    await first.page.getByText("键盘快捷键",{exact:true}).click();
     const shortcutCapture = first.page.getByRole("button", { name: "修改下一页的第一个按键" });
     await shortcutCapture.click();
     await shortcutCapture.press("KeyK");
@@ -327,15 +338,21 @@ test("imports EPUB through the isolated foliate runner and restores CFI progress
     await expect(restored.locator("html")).toHaveAttribute("data-ready", "true");
     await expect(restored.locator("html")).toHaveAttribute("data-spine-index", "1");
     await expect(restoredFrame).toHaveCSS("opacity", "1");
+    await expect(second.page.locator(".reader-transition-stage"))
+      .toHaveAttribute("data-reader-phase", "active");
     await second.page.keyboard.press("KeyV");
     await expect(second.page.getByRole("slider", { name: "亮度" })).toHaveValue("95");
-    await expect(second.page.getByRole("slider", { name: "页宽" })).toHaveValue("800");
     await expect(second.page.getByRole("button", { name: "滚动阅读" })).toHaveAttribute("data-active", "true");
+    await appearanceTab(second.page,"排版");
+    await expect(second.page.getByRole("slider", { name: "页宽" })).toHaveValue("800");
     await expect(second.page.getByRole("button", { name: "单栏阅读" })).toHaveAttribute("data-active", "true");
     await expect(second.page.getByRole("button", { name: "单栏阅读" })).toBeDisabled();
     await expect(second.page.getByRole("slider", { name: "段间距" })).toHaveValue("0.8");
+    await second.page.getByText("精细间距与粗细",{exact:true}).click();
     await expect(second.page.getByRole("slider", { name: "字距" })).toHaveValue("0.06");
     await expect(second.page.getByRole("button", { name: "取消首行缩进" })).toHaveAttribute("data-active", "true");
+    await appearanceTab(second.page,"更多");
+    await second.page.getByText("键盘快捷键",{exact:true}).click();
     await expect(second.page.getByRole("button", { name: "修改下一页的第一个按键" })).toHaveText("K");
     const observations = await second.page.evaluate(
       () => (window as typeof window & {
@@ -373,7 +390,7 @@ test("edits the bookshelf without deleting original book files", async () => {
     const launched = await launchReader(dataRoot);
     application = launched.application;
     await launched.page.getByRole("button", { name: /全部书籍/ }).click();
-    await expect(launched.page.getByText("共 2 本本地藏书。")).toBeVisible();
+    await expect(launched.page.getByRole("button", { name: "打开《可移出的书》" })).toBeVisible();
     await launched.page.getByRole("button", { name: "编辑书架" }).click();
     await launched.page.getByRole("button", { name: "选择《可移出的书》" }).click();
     await expect(launched.page.getByText("已选择 1 本")).toBeVisible();
@@ -382,8 +399,7 @@ test("edits the bookshelf without deleting original book files", async () => {
     await expect(launched.page.getByRole("dialog", { name: "确认移出书架" })).toBeVisible();
     await launched.page.getByRole("button", { name: "确认移出" }).click();
 
-    await expect(launched.page.getByText("共 1 本本地藏书。")).toBeVisible();
-    await expect(launched.page.getByRole("heading", { name: "可移出的书" })).toHaveCount(0);
+    await expect(launched.page.getByRole("button", { name: "打开《可移出的书》" })).toHaveCount(0);
     await expect(launched.page.getByText("EPUB 验收书").first()).toBeVisible();
     expect((await stat(txtPath)).isFile()).toBe(true);
     expect((await stat(epubPath)).isFile()).toBe(true);
@@ -391,6 +407,39 @@ test("edits the bookshelf without deleting original book files", async () => {
     application = undefined;
   } finally {
     if (application) await application.close().catch(() => undefined);
+    await rm(fixtureRoot, tempRemovalOptions);
+    await rm(dataRoot, tempRemovalOptions);
+  }
+});
+
+test("imports an OS-backed file through the desktop drop bridge", async () => {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), "reader-drop-fixture-"));
+  const dataRoot = await mkdtemp(join(tmpdir(), "reader-drop-data-"));
+  const source = join(fixtureRoot, "拖入的书.txt");
+  let app: ElectronApplication | undefined;
+  try {
+    await writeFile(source, "拖入的书\n用于验证拖放导入的段落。");
+    const launched = await launchReader(dataRoot);
+    app = launched.application;
+    await launched.page.evaluate(() => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.id = "drop-fixture";
+      document.body.append(input);
+    });
+    const input = launched.page.locator("#drop-fixture");
+    await input.setInputFiles(source);
+    await input.evaluate((element: HTMLInputElement) => {
+      const transfer = new DataTransfer();
+      for (const file of element.files!) transfer.items.add(file);
+      document.querySelector(".app")!.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }));
+      element.remove();
+    });
+    await expect(launched.page.getByRole("status", { name: "书籍文件导入结果" })).toContainText("新加入 1");
+    await launched.page.getByRole("button", { name: "全部书籍", exact: true }).click();
+    await expect(launched.page.getByRole("button", { name: "打开《拖入的书》" })).toBeVisible();
+  } finally {
+    await app?.close().catch(() => undefined);
     await rm(fixtureRoot, tempRemovalOptions);
     await rm(dataRoot, tempRemovalOptions);
   }
@@ -446,13 +495,11 @@ test("prepares a normally imported EPUB in the background without opening it", a
       });
     }, epubPath);
 
-    await launched.page.getByRole("button", { name: "导入" }).click();
-    await launched.page.getByRole("menuitem", { name: "导入 EPUB" }).click();
-
-    await expect(launched.page.getByRole("heading", { name: "EPUB 验收书" }))
-      .toBeVisible();
-    await expect(launched.page.locator("img.book-cover__image")).toBeVisible();
-    await expect(launched.page.getByText("准备中")).toHaveCount(0);
+    await launched.page.getByRole("button", { name: "导入书籍文件", exact: true }).click();
+    const tile = launched.page.getByRole("region", { name: "最近加入" })
+      .getByRole("button", { name: "打开《EPUB 验收书》", exact: true });
+    await expect(tile.locator("img.book-cover__image")).toBeVisible();
+    await expect(tile).not.toContainText("准备中");
     await application.close();
     application = undefined;
   } finally {
@@ -485,16 +532,13 @@ test("imports a folder collection before background preparation and preserves so
       });
     }, fixture.folderRoot);
 
-    await first.page.getByRole("button", { name: "导入" }).click();
+    await first.page.getByRole("button", { name: "导入", exact: true }).click();
     await first.page.getByRole("menuitem", { name: "导入文件夹为珍藏" }).click();
     await expect(first.page.getByRole("heading", { name: "星海珍藏" })).toBeVisible();
-    await expect(first.page.getByText(/4 本书/)).toBeVisible();
-    await expect(first.page.getByText("嵌套禁入")).toHaveCount(0);
+    await expect(first.page.getByRole("region", { name: "星海珍藏" }).getByText(/^5 本书/)).toBeVisible();
+    await expect(first.page.getByRole("button", { name: "打开《子目录卷》" })).toBeVisible();
 
-    await expect(first.page.getByRole("button", { name: "打开《01-星海封面卷》" }))
-      .toContainText("准备中");
-    await first.page.getByRole("button", { name: "打开《01-星海封面卷》" }).click();
-    await expect(first.page.getByRole("heading", { name: "正在准备本书" })).toBeVisible();
+    await first.page.getByRole("button", { name: /^打开《(?:01-)?星海封面卷》$/ }).click();
     await expect(first.page.frameLocator('iframe[title="EPUB 正文"]').locator("html"))
       .toHaveAttribute("data-ready", "true");
     await expect(first.page.locator(".reader-transition-stage"))
@@ -502,7 +546,7 @@ test("imports a folder collection before background preparation and preserves so
     await first.page.keyboard.press("Escape");
     await expect(first.page.getByRole("button", { name: "我的珍藏" })).toBeVisible();
     await expect(first.page.locator(".collection-book-list img.book-cover__image"))
-      .toHaveCount(1);
+      .toHaveCount(2);
 
     await first.page.getByRole("button", { name: "我的珍藏" }).click();
     const importedCollection = first.page.getByRole("button", {
@@ -512,7 +556,7 @@ test("imports a folder collection before background preparation and preserves so
     await importedCollection.click();
     await expect(first.page.getByRole("button", { name: "重试准备《05-损坏》" }))
       .toContainText("准备失败 · 点击重试");
-    await expect(first.page.locator(".collection-book-list img.book-cover__image")).toHaveCount(1);
+    await expect(first.page.locator(".collection-book-list img.book-cover__image")).toHaveCount(2);
 
     await first.page.getByRole("button", { name: "我的珍藏" }).click();
     await first.page.getByRole("button", { name: "新建珍藏" }).click();
@@ -552,7 +596,7 @@ test("imports a folder collection before background preparation and preserves so
     await second.page.getByRole("button", { name: /打开珍藏《星海珍藏》/ }).click();
     await expect(second.page.locator(".collection-book-list .book-tile__title").first())
       .toHaveText("星海无封面卷");
-    await expect(second.page.locator(".collection-book-list img.book-cover__image")).toHaveCount(1);
+    await expect(second.page.locator(".collection-book-list img.book-cover__image")).toHaveCount(2);
 
     await second.page.getByRole("button", { name: "我的珍藏" }).click();
     await second.page.getByRole("button", { name: /打开珍藏《待读》/ }).click();

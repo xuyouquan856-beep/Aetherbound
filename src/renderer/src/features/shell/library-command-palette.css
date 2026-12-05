@@ -1,0 +1,78 @@
+.library-command-palette {
+  box-sizing: border-box;
+  width: min(600px, calc(100% - 32px));
+  inset: clamp(44px, 14vh, 130px) 0 auto;
+  margin: 0 auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+}
+.library-command-palette__header,
+.library-command-palette__search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+}
+.library-command-palette__header { justify-content: space-between; padding-block: 6px; }
+.library-command-palette__header h2 { margin: 0; font-size: 1rem; font-weight: 650; }
+.library-command-palette__search {
+  margin: 0 12px 6px;
+  padding-inline: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-strong);
+}
+.library-command-palette__search:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.library-command-palette [cmdk-input] {
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+}
+.library-command-palette [cmdk-input]:focus-visible { outline: none; }
+.library-command-palette [cmdk-input]::placeholder { color: var(--ink-muted); opacity: 1; }
+.library-command-palette [cmdk-list] {
+  max-height: min(360px, 48dvh);
+  overflow: auto;
+  padding: 4px 12px 12px;
+  scroll-padding: 6px;
+}
+.library-command-palette [cmdk-group-heading] {
+  padding: 8px 10px 3px;
+  color: var(--ink-muted);
+  font-size: .75rem;
+}
+.library-command-palette [cmdk-item] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.library-command-palette [cmdk-item][data-selected="true"] {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.library-command-palette [cmdk-item] > span,
+.library-command-palette [cmdk-item] > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-command-palette [cmdk-item] > small { margin-inline-start: auto; max-width: 48%; color: var(--ink-muted); }
+.library-command-palette [cmdk-item] > svg { flex-shrink: 0; }
+.library-command-palette [cmdk-empty] { padding: 16px 10px; color: var(--ink-muted); }
+
+@media (forced-colors: active) {
+  .library-command-palette [cmdk-item][data-selected="true"] { outline-color: Highlight; }
+}

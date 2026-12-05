@@ -43,6 +43,11 @@ export function parsePublicReaderError(error: unknown): PublicReaderError {
 
 export function describeReaderError(error: unknown, context: ReaderErrorContext): ReaderNoticeModel {
   const parsed = parsePublicReaderError(error);
+  if (parsed.code === "READ_TIMEOUT") return {
+    code: parsed.code,
+    title: "正文载入超时",
+    detail: "阅读位置或正文尚未准备完成，请重新打开这本书。",
+  };
   if (parsed.code === "ARCHIVE_LIMIT") return {
     code: parsed.code,
     title: "这本 EPUB 超过安全限制",

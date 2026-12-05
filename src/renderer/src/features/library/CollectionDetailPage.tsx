@@ -1,6 +1,7 @@
+import { isFinished } from "./reading-status.js";
 import { CrystalAppearanceSettings } from "./CrystalAppearanceSettings.js";
 import { crystalStyle, useCrystalAppearance } from "./crystal-preferences.js";
-import { TransitionPresence } from "../shell/TransitionPresence.js";
+import { LibraryDialog } from "../shell/LibraryDialog.js";
 import {
   ArrowDown,
   ArrowLeft,
@@ -20,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   BookSummary,
   CollectionDetails,
+  CollectionSummary,
 } from "../../../../shared/contracts.js";
 import { BookTile } from "./BookTile.js";
 import { CollectionEditorDialog } from "./CollectionEditorDialog.js";
@@ -27,15 +29,11 @@ import {
   DefaultCoverPrewarmOptions,
   prewarmCoverImages,
 } from "./cover-image-cache.js";
-import { suggestCollectionAdditions } from "./series-suggestions.js";
-
-const VolumeCollator = new Intl.Collator("zh-CN", {
-  numeric: true,
-  sensitivity: "base",
-});
+import { sortBooksByVolume, suggestCollectionAdditions } from "./series-suggestions.js";
 
 type Props = {
   collectionId: string;
+  collectionSummary?: CollectionSummary;
   libraryBooks: BookSummary[];
   busy: boolean;
   onGet(id: string): Promise<CollectionDetails>;
@@ -46,6 +44,9 @@ type Props = {
   onReorder(id: string, bookIds: string[]): Promise<CollectionDetails>;
   onImportFolder?(id: string): Promise<{ status: string }>;
   onImportFiles?(id: string): Promise<{ status: string }>;
+  renderNotebook?(books: BookSummary[]): import("react").ReactNode;
+  notebookOpen?: boolean;
+  onNotebookChange?(open: boolean): void;
   onOpen(book: BookSummary): void;
   onOpenDetails?(book: BookSummary): void;
   onBack(): void;
@@ -55,6 +56,10 @@ type Props = {
 
 export function CollectionDetailPage({
   collectionId,
+  collectionSummary,
+  renderNotebook,
+  notebookOpen = false,
+  onNotebookChange,
   libraryBooks,
   busy,
   onGet,
@@ -74,6 +79,8 @@ export function CollectionDetailPage({
   const { appearance: crystalAppearance } = useCrystalAppearance(collectionId);
   const [colorOpen, setColorOpen] = useState(false);
   const [collection, setCollection] = useState<CollectionDetails | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [renaming, setRenaming] = useState(false);
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -94,15 +101,22 @@ export function CollectionDetailPage({
   const listSentinel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    let current = true;
     setCollection(null);
     setWarmedCoverKey(null);
     setVisibleCount(80);
-    onGet(collectionId).then((value) => current && setCollection(value));
+  }, [collectionId]);
+
+  useEffect(() => {
+    if (working) return;
+    let current = true;
+    setLoadFailed(false);
+    void onGet(collectionId).then(value => {
+      if (current) setCollection(value);
+    }).catch(() => { if (current) setLoadFailed(true); });
     return () => {
       current = false;
     };
-  }, [collectionId, onGet]);
+  }, [collectionId, collectionSummary, loadAttempt, onGet, working]);
 
   const availableToAdd = useMemo(() => {
     const members = new Set(collection?.books.map((book) => book.id) ?? []);
@@ -137,12 +151,12 @@ export function CollectionDetailPage({
     if (memberBooks.length === 0) {
       return { finishedCount: 0, avgPercent: 0, nextBook: null as BookSummary | null };
     }
-    const finishedCount = memberBooks.filter((b) => b.progress >= 0.995).length;
+    const finishedCount = memberBooks.filter((b) => isFinished(b)).length;
     const totalProgress = memberBooks.reduce((sum, b) => sum + b.progress, 0);
     const avgPercent = Math.round((totalProgress / memberBooks.length) * 100);
     const available = memberBooks.filter((b) => b.availabilityStatus === "available");
-    const inProgress = available.find((b) => b.progress > 0 && b.progress < 0.995);
-    const firstUnread = available.find((b) => b.progress < 0.995);
+    const inProgress = available.find((b) => b.progress > 0 && !isFinished(b));
+    const firstUnread = available.find((b) => !isFinished(b));
     return {
       finishedCount,
       avgPercent,
@@ -218,9 +232,7 @@ export function CollectionDetailPage({
 
   async function autoSortByVolume() {
     if (!collection || memberBooks.length < 2) return;
-    const sortedIds = [...memberBooks]
-      .sort((left, right) => VolumeCollator.compare(left.title, right.title) || left.id.localeCompare(right.id))
-      .map((book) => book.id);
+    const sortedIds = sortBooksByVolume(memberBooks).map((book) => book.id);
     if (sortedIds.every((id, idx) => id === collection.books[idx]?.id)) return;
     await apply(() => onReorder(collectionId, sortedIds));
   }
@@ -305,11 +317,21 @@ export function CollectionDetailPage({
     }
   }
 
+  if (loadFailed) return <section className="collection-detail">
+    <p role="alert">珍藏暂时无法载入。</p>
+    <button type="button" className="button" onClick={onBack}>返回</button>
+    <button type="button" className="button" onClick={() => setLoadAttempt(attempt => attempt + 1)}>重新载入</button>
+  </section>;
+
   if (!collection || warmedCoverKey !== coverKey) {
     return <section className="collection-detail" aria-label="正在载入珍藏"><div className="skeleton skeleton--heading" /></section>;
   }
 
   const disabled = busy || working;
+  if (notebookOpen && renderNotebook) return <section className="collection-detail">
+    <button type="button" className="button" onClick={() => onNotebookChange?.(false)}><ArrowLeft size={17} />返回《{collection.name}》</button>
+    {renderNotebook(memberBooks)}
+  </section>;
 
   return (
     <section className="collection-detail" aria-labelledby="collection-detail-title" style={crystalStyle(crystalAppearance)}>
@@ -340,6 +362,7 @@ export function CollectionDetailPage({
               继续阅读《{collectionStats.nextBook.title}》
             </button>
           )}
+          {renderNotebook && onNotebookChange && memberBooks.length > 0 && <button className="button" type="button" onClick={() => onNotebookChange(true)}>珍藏读书笔记</button>}
           <button className="button" type="button" aria-expanded={colorOpen} onClick={() => setColorOpen(!colorOpen)}>珍藏配色</button>
           {onImportFiles && (
             <button className={`button ${!collectionStats.nextBook ? "button--primary" : ""}`} type="button" onClick={() => void appendFiles()} disabled={disabled}>
@@ -487,7 +510,7 @@ export function CollectionDetailPage({
         <button className="button" type="button" onClick={() => setVisibleCount((current) => Math.min(current + 80, indexedMembers.length))}>继续加载珍藏书籍</button>
       </div>}
 
-      <TransitionPresence>{renaming && (
+      {renaming && (
         <CollectionEditorDialog
           mode="rename"
           initialName={collection.name}
@@ -495,17 +518,17 @@ export function CollectionDetailPage({
           onSave={rename}
           onCancel={() => setRenaming(false)}
         />
-      )}</TransitionPresence>
+      )}
 
-      <TransitionPresence>{adding && (
-        <div className="modal-backdrop" role="presentation">
-          <section className="collection-add-dialog" role="dialog" aria-modal="true" aria-labelledby="collection-add-title">
+      {adding && (
+        <LibraryDialog className="collection-add-dialog" labelledBy="collection-add-title"
+          onDismiss={() => setAdding(false)} dismissible={!disabled}>
             <header>
               <h2 id="collection-add-title">添加书籍</h2>
               <p>先看可能同系列的书，也可以搜索全部书籍。勾选后才会加入《{collection.name}》。</p>
             </header>
             <div className="collection-add-dialog__toolbar">
-              <input type="search" aria-label="搜索可添加书籍" placeholder="搜索书名或作者" value={addingQuery} onChange={(event) => { setAddingQuery(event.target.value); setAddingVisibleCount(100); }} />
+              <input data-dialog-focus type="search" aria-label="搜索可添加书籍" placeholder="搜索书名或作者" value={addingQuery} onChange={(event) => { setAddingQuery(event.target.value); setAddingVisibleCount(100); }} />
               {!addingQuery && suggestedToAdd.size > 0 && <div role="group" aria-label="添加书籍范围">
                 <button type="button" aria-pressed={!showAllAdditions} onClick={() => setShowAllAdditions(false)}>同系列建议（{suggestedToAdd.size}）</button>
                 <button type="button" aria-pressed={showAllAdditions} onClick={() => setShowAllAdditions(true)}>全部书籍</button>
@@ -543,13 +566,12 @@ export function CollectionDetailPage({
               <button className="button" type="button" onClick={() => setAdding(false)} disabled={disabled}>取消</button>
               <button className="button button--primary" type="button" onClick={() => void addSelected()} disabled={disabled || selectedToAdd.size === 0}>加入所选书籍</button>
             </footer>
-          </section>
-        </div>
-      )}</TransitionPresence>
+        </LibraryDialog>
+      )}
 
-      <TransitionPresence>{deleting && (
-        <div className="modal-backdrop" role="presentation">
-          <section className="confirmation-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-collection-title">
+      {deleting && (
+        <LibraryDialog className="confirmation-dialog" labelledBy="delete-collection-title"
+          onDismiss={() => setDeleting(false)} dismissible={!disabled}>
             <div className="confirmation-dialog__icon" aria-hidden="true"><Trash size={22} /></div>
             <div className="confirmation-dialog__copy">
               <h2 id="delete-collection-title">确认删除珍藏</h2>
@@ -557,12 +579,11 @@ export function CollectionDetailPage({
               <p>书籍与原文件不会删除</p>
             </div>
             <div className="confirmation-dialog__actions">
-              <button className="button" type="button" onClick={() => setDeleting(false)} disabled={disabled}>取消</button>
+              <button className="button" data-dialog-focus type="button" onClick={() => setDeleting(false)} disabled={disabled}>取消</button>
               <button className="button button--danger" type="button" onClick={() => void confirmDelete()} disabled={disabled}>确认删除</button>
             </div>
-          </section>
-        </div>
-      )}</TransitionPresence>
+        </LibraryDialog>
+      )}
     </section>
   );
 }

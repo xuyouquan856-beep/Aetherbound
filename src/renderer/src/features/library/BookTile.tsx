@@ -1,3 +1,4 @@
+import { isFinished, readingPercent } from "./reading-status.js";
 import { ArrowClockwise, Check, DotsThreeOutline, HourglassHigh, Star, WarningCircle } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import type { BookSummary } from "../../../../shared/contracts.js";
@@ -55,10 +56,10 @@ export function BookTile({
   const preparing = book.preparationStatus === "queued"
     || book.preparationStatus === "preparing";
   const preparationFailed = book.preparationStatus === "error";
-  const progressText = book.progress >= 0.995
+  const progressText = isFinished(book)
     ? "已读完"
     : book.progress > 0
-      ? `已读 ${Math.round(book.progress * 100)}%`
+      ? `已读 ${readingPercent(book.progress)}%`
       : "尚未开始";
   const dateHint = book.lastReadAt
     ? `最近阅读 ${formatShortDate(book.lastReadAt) ?? ""}`
@@ -77,11 +78,9 @@ export function BookTile({
       <button
         className="book-tile__button"
         type="button"
-        tabIndex={coverOnly ? -1 : undefined}
-        aria-hidden={coverOnly ? "true" : undefined}
         aria-pressed={selectionMode ? selected : undefined}
         aria-label={coverOnly
-          ? undefined
+          ? `阅读封面上的《${book.title}》`
           : selectionMode
             ? `${selected ? "取消选择" : "选择"}《${book.title}》`
             : unavailable

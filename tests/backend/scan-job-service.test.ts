@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -49,6 +49,58 @@ function makeDeps(
 }
 
 describe("ScanJobService", () => {
+  it("ignores metadata that arrives after cancellation and a replacement scan", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "reader-scan-cancel-"));
+    cleanup.push(rootDir);
+    const path = join(rootDir, "book.txt");
+    await writeFile(path, "old");
+    const opened = openDatabase(rootDir);
+    const deps = makeDeps(opened, {
+      getManagedRoot: async () => rootDir,
+      walk: async function* () {
+        const facts = await stat(path);
+        yield { absolutePath: path, relativePath: "book.txt", format: "txt",
+          fileSize: facts.size, modifiedAt: facts.mtime.toISOString() };
+      },
+    });
+    let pass = 0;
+    let signalStarted!: () => void;
+    let release!: () => void;
+    const extractionStarted = new Promise<void>(resolve => { signalStarted = resolve; });
+    const oldExtraction = new Promise<void>(resolve => { release = resolve; });
+    deps.metadataExtractor.extract = async () => {
+      const title = pass++ === 0 ? "OLD" : "NEW";
+      if (title === "OLD") {
+        signalStarted();
+        await oldExtraction;
+      }
+      return { metadataVersion: 1, title, author: null, language: null, identifier: null, source: "txt-head" };
+    };
+    try {
+      const service = new ScanJobService(deps);
+      const old = await service.start();
+      await extractionStarted;
+      service.cancel(old.jobId);
+      await writeFile(path, "new book");
+      const completed = new Promise<LibraryScanSnapshot>(resolve => {
+        const unsubscribe = service.subscribe(value => {
+          if (value.state !== "completed") return;
+          unsubscribe();
+          resolve(value);
+        });
+      });
+      const replacement = await service.start();
+      expect((await completed).jobId).toBe(replacement.jobId);
+      release();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const root = deps.roots.getMostRecent()!;
+      expect(deps.inventory.listPresent(root.id)[0]?.metadata?.title).toBe("NEW");
+      expect(deps.jobs.get(old.jobId)?.state).toBe("cancelled");
+    } finally {
+      release();
+      opened.close();
+    }
+  });
   it("throws when managed root is missing", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "service-test-"));
     cleanup.push(rootDir);

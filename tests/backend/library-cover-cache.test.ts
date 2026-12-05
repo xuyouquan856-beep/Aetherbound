@@ -91,11 +91,11 @@ describe("cover resolution across background preparation", () => {
       const covered = (await library.listBooks()).find((book) => book.id === first.id);
       expect(covered?.coverUrl).toContain(originalRevision);
 
-      // A second source file for the same book produces a new revision, and the URL has
+      // A source with different content for the same book produces a new revision, and the URL has
       // to follow it: the published files live under the revision directory, so a
       // memoised URL from the previous one would 404.
       const replacement = join(root, "revised-v2.epub");
-      await writeFile(replacement, await coverEpub("改版书"));
+      await writeFile(replacement, await coverEpub("改版书·修订版"));
       await admission.admitEpub(replacement, first.id);
       await coordinator.ensureReady(first.id);
 

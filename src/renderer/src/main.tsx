@@ -1,5 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { libraryTitleBarLogoColor, libraryTitleBarOverlay } from "../../shared/window-title-bar.js";
 import { App } from "./app/App.js";
 import {
   installReaderOpenTraceDebugTarget,
@@ -24,4 +25,38 @@ installReaderOpenTraceDebugTarget(
     || import.meta.env.VITE_READER_TIMING === "1",
 );
 
-createRoot(document.getElementById("root")!).render(<StrictMode><div className="window-titlebar"><span>Aetherbound</span></div><App /></StrictMode>);
+async function mount() {
+  try {
+    const settings = await window.readerApi?.app.readRestoredPreferences?.();
+    if (settings) {
+      const original = Object.fromEntries(Object.keys(localStorage).filter(key => key.startsWith("aetherbound."))
+        .map(key => [key, localStorage.getItem(key) ?? ""]));
+      const replace = (preferences: Record<string, string>) => {
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith("aetherbound.")) localStorage.removeItem(key);
+        }
+        for (const [key, value] of Object.entries(preferences)) localStorage.setItem(key, value);
+      };
+      try {
+        replace(settings);
+      } catch (error) {
+        replace(original);
+        throw error;
+      }
+      await window.readerApi.app.clearRestoredPreferences?.();
+    }
+  } catch (error) {
+    console.error("Could not restore local reading preferences", error);
+  }
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <div className="window-titlebar" style={{
+        backgroundColor: `var(--reader-title-bar-background, ${libraryTitleBarOverlay.color})`,
+        color: `var(--reader-title-bar-foreground, ${libraryTitleBarLogoColor})`,
+      }}><span>Aetherbound</span></div>
+      <App />
+    </StrictMode>,
+  );
+}
+
+void mount();

@@ -1,12 +1,13 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LATEST_SCHEMA_VERSION, openDatabase, migrate, type Migration, type OpenedDatabase } from "../../src/backend/storage/database.js";
+import { LATEST_SCHEMA_VERSION, migrations, openDatabase, migrate, type Migration, type OpenedDatabase } from "../../src/backend/storage/database.js";
 import { initialStatements } from "../../src/backend/storage/migrations/001-initial.js";
 import { libraryInventoryStatements } from "../../src/backend/storage/migrations/005-library-inventory.js";
 import { librarianConversationStatements } from "../../src/backend/storage/migrations/004-librarian-conversation.js";
+import { repairCompletedScanPhaseStatements } from "../../src/backend/storage/migrations/007-repair-completed-scan-phase.js";
 import { FileInventoryRepository } from "../../src/backend/library-scan/file-inventory-repository.js";
 import { InventoryMetadataSchema, LibraryScanCountersSchema, ScanFindingEvidenceSchema } from "../../src/shared/contracts.js";
 
@@ -29,6 +30,32 @@ describe("Library Local Resolution Migration 006, Contracts & Inventory Processi
 
     const tables = opened.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[];
     expect(tables.map((t) => t.name)).toContain("scan_findings");
+  });
+
+  it.each([2, 3, 4, 5, 6])("recovers a scan job from legacy migration 007 interrupted after statement %i", async (completed) => {
+    const rawDb = new Database(join(tempDir, "reader.db"));
+    migrate(rawDb, migrations.filter(({ version }) => version <= 6));
+    rawDb.exec(`
+      INSERT INTO library_roots(id, root_path, display_name, created_at, updated_at)
+        VALUES ('r1', 'C:/books', 'Books', 'now', 'now');
+      INSERT INTO scan_jobs(id, root_id, state, phase, cursor_json, counters_json, started_at, last_heartbeat_at)
+        VALUES ('j1', 'r1', 'running', 'local_resolution', '{}', '{}', 'now', 'now');
+    `);
+    for (const sql of repairCompletedScanPhaseStatements.slice(0, completed)) rawDb.exec(sql);
+    rawDb.close();
+
+    opened = openDatabase(tempDir);
+    expect(opened.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+    expect(opened.db.prepare("SELECT id, root_id FROM scan_jobs").all()).toEqual([{ id: "j1", root_id: "r1" }]);
+    expect(opened.db.pragma("foreign_key_check")).toEqual([]);
+    const backupDir = join(tempDir, "backups");
+    const snapshots = await readdir(backupDir);
+    expect(snapshots).toHaveLength(1);
+    const backup = new Database(join(backupDir, snapshots[0]), { readonly: true });
+    try {
+      expect(backup.pragma("quick_check", { simple: true })).toBe("ok");
+      expect(backup.prepare("SELECT max(version) AS version FROM schema_migrations").get()).toEqual({ version: 6 });
+    } finally { backup.close(); }
   });
 
   it("allows a completed terminal phase after upgrading from v5", () => {

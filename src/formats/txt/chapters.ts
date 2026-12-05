@@ -18,9 +18,14 @@ function stableChapterId(revision: string, title: string, start: number) {
 }
 
 function metadata(text: string, fallbackTitle?: string) {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const lines: string[] = [];
+  for (const [raw] of text.matchAll(/[^\r\n]+/g)) {
+    const line = raw.trim();
+    if (line) lines.push(line);
+    if (lines.length === 5) break;
+  }
   const firstLine = lines[0]?.replace(/^#+\s*/, "").trim() || "";
-  const authorLine = lines.slice(0, 5).find(
+  const authorLine = lines.find(
     (line) => /^(?:作者|著|Author)\s*[：:]/i.test(line) || /^[^\[]+?\s*\[(?:https?:)?\/\//i.test(line),
   );
   const authorMatch = authorLine?.match(/^(?:作者|著|Author)\s*[：:]\s*([^\r\n\[]+)/i)
@@ -36,11 +41,16 @@ function metadata(text: string, fallbackTitle?: string) {
 }
 
 function findCandidates(text: string): Candidate[] {
-  return [...text.matchAll(HEADING)].map((match) => ({
-    title: (match[7] ? match[7] : `${match[1] || match[5]}${match[4] || match[6] || ""}`).replace(/[ \t\u3000]+/g, " ").trim(),
-    marker: match[7] ? "special" : (match[3] || "chapter"),
-    startOffset: match.index ?? 0,
-  }));
+  const candidates: Candidate[] = [];
+  for (const match of text.matchAll(HEADING)) {
+    if (match[3] === "回" && match[4]?.startsWith("合")) continue;
+    candidates.push({
+      title: (match[7] ? match[7] : `${match[1] || match[5]}${match[4] || match[6] || ""}`).replace(/[ \t\u3000]+/g, " ").trim(),
+      marker: match[7] ? "special" : (match[3] || "chapter"),
+      startOffset: match.index ?? 0,
+    });
+  }
+  return candidates;
 }
 
 function keepDominantHeadingKind(candidates: Candidate[]) {
@@ -74,5 +84,17 @@ export function parseTxtDocument(text: string, sourceRevision: string, fallbackT
       endOffset,
     };
   });
+  const first = chapters[0]!;
+  if (first.startOffset > 0) {
+    // Keep existing chapter IDs and offsets so saved anchors stay valid.
+    chapters.unshift({
+      id: stableChapterId(sourceRevision, "卷首", 0),
+      title: "卷首",
+      index: 0,
+      startOffset: 0,
+      endOffset: first.startOffset,
+    });
+    for (let index = 1; index < chapters.length; index++) chapters[index]!.index = index;
+  }
   return { ...info, text, chapters };
 }

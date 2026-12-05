@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type {
   BookSummary,
   CollectionDetails,
@@ -18,12 +18,14 @@ import {
   DefaultReadingAppearance,
 } from "../../../shared/contracts.js";
 import { AllBooksView } from "../features/library/AllBooksView.js";
+import { FulltextSearchPage } from "../features/library/FulltextSearchPage.js";
 import { BookDetailsDialog } from "../features/library/BookDetailsDialog.js";
 import { RemoveBooksDialog } from "../features/library/RemoveBooksDialog.js";
 import { CollectionDetailPage } from "../features/library/CollectionDetailPage.js";
 import { CollectionsPage } from "../features/library/CollectionsPage.js";
 import { FolderImportSummary } from "../features/library/FolderImportSummary.js";
 import { FileImportSummary } from "../features/library/FileImportSummary.js";
+import { TxtEncodingDialog } from "../features/library/TxtEncodingDialog.js";
 import { LibraryHome } from "../features/library/LibraryHome.js";
 import { UncategorizedPage } from "../features/library/UncategorizedPage.js";
 import { ScanPage } from "../features/scan/ScanPage.js";
@@ -34,15 +36,19 @@ import { ReaderStage } from "../features/reader/ReaderStage.js";
 import {
   InitialReaderLifecycleState,
   transitionReader,
+  type ReaderOpenTarget,
 } from "../features/reader/reader-lifecycle.js";
 import { readerOpenTraces } from "../features/reader/reader-open-trace.js";
 import { AppShell, type AppPage } from "../features/shell/AppShell.js";
-import { TransitionPresence } from "../features/shell/TransitionPresence.js";
+import { LibraryDialogsEnabled } from "../features/shell/LibraryDialog.js";
 import { describeReaderError, type ReaderNoticeModel } from "../errors/public-error.js";
 import { InlineNotice } from "../components/InlineNotice.js";
 import { QuoteLibrary } from "../features/quotes/QuoteLibrary.js";
+import { useExternalOpen } from "./useExternalOpen.js";
 
 type Props = { api?: ReaderApi };
+
+const LibraryCommandPalette = lazy(() => import("../features/shell/LibraryCommandPalette.js"));
 
 function LoadingLibrary() {
   return (
@@ -73,6 +79,7 @@ export function App({ api = window.readerApi }: Props) {
   const [folderImporting, setFolderImporting] = useState(false);
   const [fileImportProgress, setFileImportProgress] = useState<LibraryImportProgress | null>(null);
   const [fileImportResult, setFileImportResult] = useState<LibraryImportBatchResult | null>(null);
+  const [encodingFileName, setEncodingFileName] = useState<string | null>(null);
   const [fileImporting, setFileImporting] = useState(false);
   const [appearance, setAppearance] = useState<ReadingAppearance>(DefaultReadingAppearance);
   const [shortcuts, setShortcuts] = useState<ReaderShortcutProfileV1>(DefaultReaderShortcutProfile);
@@ -84,14 +91,20 @@ export function App({ api = window.readerApi }: Props) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<ReaderNoticeModel | null>(null);
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
+  const [collectionNotebookOpen, setCollectionNotebookOpen] = useState(false);
+  const [seriesReviewKey, setSeriesReviewKey] = useState<string | null>(null);
   const [settingsSubpage, setSettingsSubpage] = useState<"quotes" | "reading" | null>(null);
   const [openingBook, setOpeningBook] = useState<BookSummary | null>(null);
+  const [openingNavigation, setOpeningNavigation] = useState(false);
+  const [externalNotice, setExternalNotice] = useState<ReaderNoticeModel | null>(null);
+  const [externalRecord, setExternalRecord] = useState<ReadingRecord | null>(null);
   const [detailsBookId, setDetailsBookId] = useState<string | null>(null);
-  const [removingSingleBook, setRemovingSingleBook] = useState<BookSummary | null>(null);
+  const [removingSingleBook, setRemovingSingleBook] = useState<{ id: string; bookId: string } | null>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
-  const [pendingQuoteLocation, setPendingQuoteLocation] = useState<ReadingLocationV1 | null>(null);
-  const [pendingSearchTarget, setPendingSearchTarget] = useState<{ query: string; unitIndex: number } | null>(null);
   const [quoteRevision, setQuoteRevision] = useState(0);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const libraryVisible = !readerState.slot || readerState.slot.phase === "suspended";
+  const canOpenCommands = !loading && !openingNavigation && libraryVisible;
   const recordsApi = (api as ReaderApi & { records?: ReadingRecordsApi }).records;
   const openingAttempt = useRef<{ bookId: string; cancelled: boolean } | null>(null);
   const gridVisibility = useRef(new Map<string, number>());
@@ -174,24 +187,33 @@ export function App({ api = window.readerApi }: Props) {
   }), [api]);
 
   useEffect(() => {
-    const readerActive = readerState.slot?.phase === "presenting" || readerState.slot?.phase === "active";
-    if (readerActive) return;
+    if (!canOpenCommands) return;
     function onKeyDown(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        if (selectedCollectionId || (page !== "books" && page !== "collections")) {
-          setSelectedCollectionId(null);
-          setSettingsSubpage(null);
-          setPage("books");
-        }
-        setTimeout(() => {
-          document.querySelector<HTMLInputElement>(".command-bar__search-input")?.focus();
-        }, 0);
-      }
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229
+        || event.altKey || event.shiftKey || event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "k") return;
+      if (!commandPaletteOpen && hasOpenLibraryDialog()) return;
+      event.preventDefault();
+      setCommandPaletteOpen(!commandPaletteOpen);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [page, readerState.slot?.phase, selectedCollectionId]);
+  }, [canOpenCommands, commandPaletteOpen]);
+
+  const { chooseTxtForEncoding, previewTxtEncoding, importTxtWithEncoding } = api.library;
+  const canChooseEncoding = Boolean(chooseTxtForEncoding && previewTxtEncoding && importTxtWithEncoding);
+  async function chooseTxtEncoding() {
+    if (!chooseTxtForEncoding || busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const name = await chooseTxtForEncoding();
+      if (name) setEncodingFileName(name);
+    } catch (error) {
+      setNotice(describeReaderError(error, "import-txt"));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function importFiles(targetCollectionId?: string): Promise<LibraryImportBatchResult> {
     setBusy(true);
@@ -218,15 +240,15 @@ export function App({ api = window.readerApi }: Props) {
     }
   }
 
-  async function importDroppedPaths(paths: string[]): Promise<void> {
-    if (!paths.length || !api.library.importPaths || busy) return;
+  async function importDroppedFiles(files: File[]): Promise<void> {
+    if (!files.length || !api.library.importDroppedFiles || busy) return;
     setBusy(true);
     setFileImporting(true);
     setFileImportProgress(null);
     setFileImportResult(null);
     setNotice(null);
     try {
-      const result = await api.library.importPaths(paths);
+      const result = await api.library.importDroppedFiles(files);
       if (result.status === "completed") {
         setFileImportResult(result);
         if (selectedCollectionId) {
@@ -280,6 +302,7 @@ export function App({ api = window.readerApi }: Props) {
   }): Promise<BookSummary | null> {
     if (api.library.setReadingState) {
       const updated = await api.library.setReadingState(input);
+      dispatchReader({ type: "evict", bookId: input.bookId });
       await refreshLibraryAndCollections();
       return updated;
     }
@@ -293,10 +316,30 @@ export function App({ api = window.readerApi }: Props) {
   ): Promise<void> {
     if (!bookIds.length) return;
     if (api.library.setReadingState) {
-      for (const bookId of bookIds) {
-        await api.library.setReadingState({ bookId, state });
+      setBusy(true);
+      setNotice(null);
+      let failed = 0;
+      try {
+        for (const bookId of bookIds) {
+          try {
+            const updated = await api.library.setReadingState({ bookId, state });
+            dispatchReader({ type: "evict", bookId });
+            if (updated) setBooks(current => current.map(book => book.id === bookId ? updated : book));
+          } catch {
+            failed++;
+          }
+        }
+        await refreshLibraryAndCollections();
+        if (failed) setNotice({
+          code: "DATABASE_ERROR",
+          title: "部分阅读状态更新失败",
+          detail: `${bookIds.length - failed} 本已更新，${failed} 本更新失败。`,
+        });
+      } catch (error) {
+        setNotice(describeReaderError(error, "library-load"));
+      } finally {
+        setBusy(false);
       }
-      await refreshLibraryAndCollections();
       return;
     }
     const idSet = new Set(bookIds);
@@ -305,8 +348,9 @@ export function App({ api = window.readerApi }: Props) {
       idSet.has(book.id)
         ? {
             ...book,
-            progress: state === "finished" ? 1 : 0,
-            lastReadAt: state === "finished" ? now : null,
+            finished: state === "finished",
+            progress: state === "finished" ? book.progress : 0,
+            lastReadAt: state === "finished" ? book.lastReadAt : null,
             updatedAt: now,
           }
         : book;
@@ -350,24 +394,17 @@ export function App({ api = window.readerApi }: Props) {
       return;
     }
     if (openingAttempt.current) return;
-    if (targetLocation) setPendingQuoteLocation(targetLocation);
-    if (searchTarget) setPendingSearchTarget(searchTarget);
     const retained = readerState.slot;
-    if (retained?.details.book.id === book.id && retained.phase !== "suspended") return;
-    const traceId = readerOpenTraces.start(book.id);
-    if (retained?.details.book.id === book.id) {
-      const reusable = await api.reader.canResume(
-        book.id,
-        retained.details.sourceRevision,
-      ).catch(() => false);
-      if (reusable) {
-        dispatchReader({ type: "resume", traceId });
-        return;
-      }
-      dispatchReader({ type: "evict" });
+    const target: ReaderOpenTarget | undefined = targetLocation ? { location: targetLocation }
+      : searchTarget ? { search: searchTarget } : undefined;
+    if (retained?.details.book.id === book.id && retained.phase !== "suspended") {
+      if (target) dispatchReader({ type: "retarget", sessionId: retained.details.sessionId, target });
+      return;
     }
+    const traceId = readerOpenTraces.start(book.id);
     const attempt = { bookId: book.id, cancelled: false };
     openingAttempt.current = attempt;
+    setOpeningNavigation(true);
     if (
       book.format === "epub"
       && (
@@ -381,23 +418,35 @@ export function App({ api = window.readerApi }: Props) {
     setLastLibraryPage(page);
     setNotice(null);
     try {
+      if (retained?.details.book.id === book.id) {
+        const reusable = await api.reader.canResume(book.id, retained.details.sourceRevision).catch(() => false);
+        if (openingAttempt.current !== attempt || attempt.cancelled) return;
+        if (reusable) {
+          dispatchReader({ type: "resume", traceId, target });
+          return;
+        }
+        dispatchReader({ type: "evict", bookId: book.id });
+      }
       if (book.preparationStatus === "error") {
         await api.library.retryPreparation(book.id);
+        if (openingAttempt.current !== attempt || attempt.cancelled) return;
       }
       const details = await api.reader.open(book.id);
-      if (openingAttempt.current !== attempt || attempt.cancelled) return;
+      if (openingAttempt.current !== attempt || attempt.cancelled) {
+        await api.reader.closeSession(details.book.id, details.sessionId, null).catch(() => undefined);
+        return;
+      }
       readerOpenTraces.mark(traceId, "details-ready");
-      dispatchReader({ type: "prepare", details, traceId });
+      dispatchReader({ type: "prepare", details, traceId, target });
     } catch (error) {
       if (openingAttempt.current !== attempt || attempt.cancelled) return;
-      if (targetLocation) setPendingQuoteLocation(null);
-      if (searchTarget) setPendingSearchTarget(null);
       setNotice(describeReaderError(error, "open-book"));
       void api.library.list().then(setBooks).catch(() => undefined);
     } finally {
       if (openingAttempt.current === attempt) {
         openingAttempt.current = null;
         setOpeningBook(null);
+        setOpeningNavigation(false);
       }
     }
   }
@@ -407,6 +456,7 @@ export function App({ api = window.readerApi }: Props) {
     if (attempt) attempt.cancelled = true;
     openingAttempt.current = null;
     setOpeningBook(null);
+    setOpeningNavigation(false);
   }
 
   async function removeBooks(bookIds: string[], deleteOriginal = false) {
@@ -496,11 +546,13 @@ export function App({ api = window.readerApi }: Props) {
       const result = await operation();
       if (result.status === "completed") {
         await refreshLibraryAndCollections();
-        setSelectedCollectionId(result.collection.id);
+        selectCollection(result.collection.id);
+        setSeriesReviewKey(null);
         setPage("collections");
       } else if (result.status === "organized") {
         await refreshLibraryAndCollections();
-        setSelectedCollectionId(null);
+        selectCollection(null);
+        setSeriesReviewKey(null);
         setPage("collections");
       }
       if (result.status !== "cancelled") setFolderImportResult(result);
@@ -525,11 +577,22 @@ export function App({ api = window.readerApi }: Props) {
       .catch(() => undefined);
   }
 
+  function selectCollection(id: string | null) {
+    setSelectedCollectionId(id);
+    setCollectionNotebookOpen(false);
+  }
+
   function handleNavigate(next: AppPage) {
-    setSelectedCollectionId(null);
+    selectCollection(null);
+    if (next !== page) setSeriesReviewKey(null);
     setSettingsSubpage(null);
     setNotice(null);
     setPage(next);
+  }
+
+  function showQuoteLibrary() {
+    handleNavigate("settings");
+    setSettingsSubpage("quotes");
   }
 
   function openQuoteSource(record: ReadingRecord) {
@@ -537,9 +600,47 @@ export function App({ api = window.readerApi }: Props) {
     if (book && record.location) void openBook(book, record.location);
   }
 
+  const readerSlot = readerState.slot;
+  const openTarget = readerSlot?.target;
+  const consumeOpenTarget = useCallback(() => {
+    if (openTarget) dispatchReader({ type: "consume-target", target: openTarget });
+  }, [openTarget]);
+
+  useExternalOpen(api.app.onExternalOpen, !loading && !openingNavigation &&
+    (libraryVisible || readerSlot?.phase === "active"), async event => {
+    setCommandPaletteOpen(false);
+    setExternalNotice(null);
+    try {
+      if (event.kind === "book") {
+        setBooks(current => [event.book, ...current.filter(book => book.id !== event.book.id)]);
+        await openBook(event.book);
+      } else if (event.kind === "record") {
+        const currentBooks = await api.library.list();
+        setBooks(currentBooks);
+        const book = currentBooks.find(item => item.id === event.record.bookId && item.availabilityStatus === "available");
+        if (book && event.record.location) {
+          await openBook(book, event.record.location);
+        } else {
+          if (readerSlot?.phase === "active") dispatchReader({ type: "suspend" });
+          showQuoteLibrary();
+          setExternalRecord(event.record);
+        }
+      } else {
+        setExternalNotice(describeReaderError({ code: event.code, message: "" }, "open-book"));
+      }
+    } catch (error) {
+      setExternalNotice(describeReaderError(error, "open-book"));
+    }
+  });
+
   const regularPageContent = selectedCollectionId ? (
     <CollectionDetailPage
+      notebookOpen={collectionNotebookOpen}
+      onNotebookChange={setCollectionNotebookOpen}
+      renderNotebook={recordsApi ? members => <QuoteLibrary scoped api={recordsApi} books={members} revision={quoteRevision}
+        onOpenSource={openQuoteSource} onOpenUrl={api.app.openExternalUrl} onChanged={() => setQuoteRevision(value => value + 1)} /> : undefined}
       collectionId={selectedCollectionId}
+      collectionSummary={collections.find(collection => collection.id === selectedCollectionId)}
       libraryBooks={books}
       busy={busy}
       onGet={api.collections.get}
@@ -552,8 +653,8 @@ export function App({ api = window.readerApi }: Props) {
       onImportFiles={importFiles}
       onOpen={openBook}
       onOpenDetails={(book) => setDetailsBookId(book.id)}
-      onBack={() => setSelectedCollectionId(null)}
-      onDeleted={() => setSelectedCollectionId(null)}
+      onBack={() => selectCollection(null)}
+      onDeleted={() => selectCollection(null)}
       onChanged={refreshCollectionsAndUnorganized}
     />
   ) : page === "home" ? (
@@ -564,20 +665,27 @@ export function App({ api = window.readerApi }: Props) {
       onOpen={openBook}
       onOpenDetails={(book) => setDetailsBookId(book.id)}
       onNavigateToBooks={() => setPage("books")}
+      onImportFirstBooks={() => void importFiles()}
+      onImportFirstFolder={() => void importCollectionFolder()}
+      importing={busy}
       onNavigateToCollections={(collectionId) => {
         setPage("collections");
-        setSelectedCollectionId(collectionId ?? null);
+        selectCollection(collectionId ?? null);
       }}
       onNavigateUnorganized={() => setPage("uncategorized")}
       recordsApi={recordsApi}
       quoteRevision={quoteRevision}
-      onManageQuotes={() => {
-        setSettingsSubpage("quotes");
-        setPage("settings");
-      }}
+      onManageQuotes={showQuoteLibrary}
     />
   ) : page === "settings" ? (
-    <QuoteLibrary onOpenUrl={api.app.openExternalUrl} api={recordsApi} books={books} onOpenSource={openQuoteSource} onChanged={() => setQuoteRevision((value) => value + 1)} />
+    <QuoteLibrary onOpenUrl={api.app.openExternalUrl} api={recordsApi} books={books} revision={quoteRevision}
+      initialRecord={externalRecord} onInitialRecordConsumed={() => setExternalRecord(null)}
+      onOpenSource={openQuoteSource} onChanged={() => setQuoteRevision((value) => value + 1)} />
+  ) : page === "search" ? (
+    <FulltextSearchPage active={libraryVisible} books={books} extras={api.extras}
+      onSearch={(query, offset = 0) => api.search.fulltext({ query, offset, limit: 20 })}
+      onOpenBook={id => { const book = books.find(book => book.id === id); if (book) void openBook(book); }}
+      onOpenResult={(result, query) => { const book = books.find(book => book.id === result.bookId); if (book) void openBook(book, null, { query, unitIndex: result.unitIndex }); }} />
   ) : page === "books" ? (
     <AllBooksView
       books={books}
@@ -603,10 +711,11 @@ export function App({ api = window.readerApi }: Props) {
       busy={busy}
       onCreate={createCollection}
       onImportFolder={importCollectionFolder}
-      onSelect={setSelectedCollectionId}
+      onSelect={selectCollection}
     />
   ) : page === "uncategorized" ? (
     <UncategorizedPage
+      onSeriesReviewChange={setSeriesReviewKey}
       books={unorganizedBooks}
       libraryBooks={books}
       collections={hydratedCollections}
@@ -643,6 +752,12 @@ export function App({ api = window.readerApi }: Props) {
   const libraryContent = (
     <>
       {notice && page !== "books" && <InlineNotice notice={notice} />}
+      {pageContent}
+    </>
+  );
+
+  const importNotices = (
+    <>
       <FolderImportSummary
         active={folderImporting}
         progress={folderImportProgress}
@@ -654,10 +769,26 @@ export function App({ api = window.readerApi }: Props) {
         progress={fileImportProgress}
         result={fileImportResult}
         onDismiss={() => setFileImportResult(null)}
+        onChooseEncoding={canChooseEncoding ? () => void chooseTxtEncoding() : undefined}
       />
-      {pageContent}
-      <TransitionPresence>{detailsBook && (
+    </>
+  );
+
+  const libraryDialogs = (
+    <>
+      {encodingFileName && previewTxtEncoding && importTxtWithEncoding && (
+        <TxtEncodingDialog fileName={encodingFileName} preview={previewTxtEncoding}
+          onImport={async (encoding) => {
+            await importTxtWithEncoding(encoding);
+            setFileImportResult(null);
+            setNotice(null);
+            await refreshLibraryAndCollections().catch(error => setNotice(describeReaderError(error, "import-txt")));
+          }}
+          onClose={() => setEncodingFileName(null)} />
+      )}
+      {detailsBook && (
         <BookDetailsDialog
+          key={detailsBook.id}
           book={detailsBook}
           collections={hydratedCollections}
           recordsApi={recordsApi}
@@ -673,33 +804,48 @@ export function App({ api = window.readerApi }: Props) {
           onRelocate={api.library.relocate ? relocateBook : undefined}
           onRequestRemove={(book) => {
             setDetailsBookId(null);
-            setRemovingSingleBook(book);
+            setRemovingSingleBook({ id: crypto.randomUUID(), bookId: book.id });
           }}
           onGetMemberships={api.collections.getMemberships}
           onCreateCollection={createCollection}
           onAddBooksToCollection={addBooksToCollection}
           onRemoveBooksFromCollection={removeBooksFromCollection}
         />
-      )}</TransitionPresence>
-      <TransitionPresence>{removingSingleBook && (
+      )}
+      {removingSingleBook && (
         <RemoveBooksDialog
+          key={removingSingleBook.id}
           count={1}
           busy={busy}
           onCancel={() => setRemovingSingleBook(null)}
           onConfirm={async (deleteOriginal) => {
             const target = removingSingleBook;
-            const removed = await removeBooks([target.id], deleteOriginal);
-            if (removed) setRemovingSingleBook(null);
+            await removeBooks([target.bookId], deleteOriginal);
+            setRemovingSingleBook(null);
           }}
         />
-      )}</TransitionPresence>
+      )}
     </>
   );
 
+  let libraryViewKey: string = page;
+  if (selectedCollectionId) {
+    libraryViewKey = `collection:${selectedCollectionId}:${collectionNotebookOpen ? "notebook" : "books"}`;
+  } else if (page === "books") {
+    libraryViewKey = `books:${bookQuery}`;
+  } else if (page === "collections") {
+    libraryViewKey = `collections:${collectionQuery}`;
+  } else if (page === "settings" && settingsSubpage) {
+    libraryViewKey = `settings:${settingsSubpage}`;
+  } else if (page === "uncategorized" && seriesReviewKey) {
+    libraryViewKey = `uncategorized:review:${seriesReviewKey}`;
+  }
+
   const libraryView = (
     <AppShell
+      importNotices={importNotices}
       page={selectedCollectionId ? "collections" : page}
-      viewKey={selectedCollectionId ? `collection:${selectedCollectionId}` : page === "books" ? `books:${bookQuery}` : page === "collections" ? `collections:${collectionQuery}` : page}
+      viewKey={libraryViewKey}
       scrollFrozen={Boolean(openingBook) || readerState.slot?.phase === "presenting" || readerState.slot?.phase === "active"}
       books={books}
       settingsSubpage={settingsSubpage}
@@ -716,26 +862,31 @@ export function App({ api = window.readerApi }: Props) {
       }}
       search={selectedCollectionId ? undefined : page === "books" ? {
         query: bookQuery,
-        placeholder: "搜索书名或作者… (Ctrl+K)",
+        placeholder: "搜索书名或作者…",
         label: "搜索全部书籍",
         onChange: setBookQuery,
       } : page === "collections" ? {
         query: collectionQuery,
-        placeholder: "搜索珍藏名称… (Ctrl+K)",
+        placeholder: "搜索珍藏名称…",
         label: "搜索珍藏",
         onChange: setCollectionQuery,
       } : undefined}
       busy={busy}
+      onOpenCommands={canOpenCommands ? () => {
+        if (!hasOpenLibraryDialog()) setCommandPaletteOpen(true);
+      } : undefined}
       onNavigate={handleNavigate}
       onImportFiles={importFiles}
       onImportFolder={() => void importCollectionFolder().catch(() => undefined)}
       onImportOrganizedFolder={() => void importOrganizedFolder().catch(() => undefined)}
+      onChooseEncoding={canChooseEncoding ? () => void chooseTxtEncoding() : undefined}
     >
       {libraryContent}
     </AppShell>
   );
 
   return (
+    <LibraryDialogsEnabled value={libraryVisible}>
     <div
       className="app"
       data-theme={appearance.theme}
@@ -762,15 +913,27 @@ export function App({ api = window.readerApi }: Props) {
         dragDepthRef.current = 0;
         setDraggingFiles(false);
         const files = Array.from(event.dataTransfer.files);
-        const paths = files
-          .map((file) => api.library.getFilePath?.(file) || (file as File & { path?: string }).path || "")
-          .filter((item) => /\.(txt|epub)$/i.test(item));
-        if (paths.length > 0) {
-          void importDroppedPaths(paths);
-        }
+        void importDroppedFiles(files.filter(file => /\.(txt|epub)$/i.test(file.name)));
       }}
     >
       <EpubRunnerPrewarm />
+      {libraryDialogs}
+      {externalNotice && <div className="external-open-notice">
+        <InlineNotice notice={externalNotice} />
+        <button className="button" type="button" onClick={() => setExternalNotice(null)}>关闭打开提示</button>
+      </div>}
+      {canOpenCommands && commandPaletteOpen && <Suspense fallback={null}><LibraryCommandPalette
+        books={books}
+        commands={[
+          { id: "books", label: "全部书籍", keywords: "书架 library", run: () => handleNavigate("books") },
+          { id: "search", label: "全库搜索", keywords: "全文 正文 search", run: () => handleNavigate("search") },
+          { id: "collections", label: "我的珍藏", keywords: "书单 collections", run: () => handleNavigate("collections") },
+          { id: "quotes", label: "语句库", keywords: "摘录 笔记 quotes", run: showQuoteLibrary },
+          ...(!busy ? [{ id: "import", label: "导入书籍文件", keywords: "导入 TXT EPUB import", run: () => void importFiles() }] : []),
+        ]}
+        onOpenBook={book => void openBook(book)}
+        onClose={() => setCommandPaletteOpen(false)}
+      /></Suspense>}
       {draggingFiles && (
         <div className="drop-import-overlay" role="status" aria-label="拖拽导入提示">
           <div className="drop-import-overlay__card">
@@ -791,10 +954,11 @@ export function App({ api = window.readerApi }: Props) {
               appearance={appearance}
               shortcuts={shortcuts}
               active={readerState.slot.phase === "active"}
-              initialLocation={pendingQuoteLocation}
-              onLocationConsumed={() => setPendingQuoteLocation(null)}
-              initialSearchTarget={pendingSearchTarget}
-              onSearchTargetConsumed={() => setPendingSearchTarget(null)}
+              titleBarVisible={readerState.slot.phase === "presenting" || readerState.slot.phase === "active"}
+              initialLocation={openTarget && "location" in openTarget ? openTarget.location : null}
+              onLocationConsumed={consumeOpenTarget}
+              initialSearchTarget={openTarget && "search" in openTarget ? openTarget.search : null}
+              onSearchTargetConsumed={consumeOpenTarget}
               onAppearanceChange={setAppearance}
               onShortcutsChange={setShortcuts}
               onReady={() => {
@@ -806,6 +970,13 @@ export function App({ api = window.readerApi }: Props) {
               onOpenPhase={(phase) => {
                 if (!readerState.slot) return;
                 readerOpenTraces.mark(readerState.slot.traceId, phase);
+              }}
+              onOpenError={(error) => {
+                if (readerState.slot?.phase !== "preparing") return;
+                const details = readerState.slot.details;
+                void api.reader.closeSession(details.book.id, details.sessionId, null).catch(() => undefined);
+                dispatchReader({ type: "fail" });
+                setNotice(error);
               }}
               onSuspend={suspendReader}
               onBack={suspendReader}
@@ -819,5 +990,10 @@ export function App({ api = window.readerApi }: Props) {
         />
       )}
     </div>
+    </LibraryDialogsEnabled>
   );
+}
+
+function hasOpenLibraryDialog() {
+  return document.querySelector('dialog[open], [aria-modal="true"]:not([inert] *)') !== null;
 }

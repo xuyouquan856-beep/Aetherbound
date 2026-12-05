@@ -57,4 +57,28 @@ describe("library series suggestions", () => {
       book("two", "2024年的故事"),
     ], [])).toEqual([]);
   });
+
+  it("keeps same-title series and collection targets separate by author", () => {
+    const titles = [
+      { ...book("a1", "夜航 第1卷"), author: "Author A" },
+      { ...book("a2", "夜航 第2巻"), author: "Ａｕｔｈｏｒ Ａ" },
+      { ...book("b1", "夜航 Vol. 1"), author: "Author B" },
+      { ...book("b2", "夜航 第2卷"), author: "Author B" },
+    ];
+    const existing = collection("old", "夜航", [{ ...book("a3", "夜航 第3卷"), author: "Author A" }]);
+    expect(findSeriesSuggestions(titles, [existing])).toMatchObject([
+      { bookIds: ["a1", "a2"], targetCollectionId: "old" },
+      { bookIds: ["b1", "b2"], targetCollectionId: null },
+    ]);
+    expect(suggestCollectionAdditions(existing, titles)).toEqual(["a1", "a2"]);
+  });
+
+  it("needs distinct volumes and marks alternate editions for explicit selection", () => {
+    const first = book("first", "夜航 第1卷");
+    const alternate = book("alternate", "夜航 Vol. 01");
+    const second = book("second", "夜航 第2巻");
+    expect(findSeriesSuggestions([first, alternate], [])).toEqual([]);
+    expect(findSeriesSuggestions([first, alternate, second], [])[0]?.ambiguousBookIds)
+      .toEqual(expect.arrayContaining([first.id, alternate.id]));
+  });
 });

@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
+import { SettingsRepository } from "../storage/settings-repository.js";
+import type { TxtEncoding } from "../../shared/txt-encodings.js";
 import type Database from "better-sqlite3";
 import {
   ControlledCoverUrlSchema,
+  OpaqueBookIdSchema,
   PublicationViewSchema,
   type BookSummary,
   type ChapterContent,
@@ -30,7 +33,9 @@ async function isRegularFile(path: string | null) {
   }
 }
 
-import { fullContentHash, quickFingerprint } from "./fingerprint.js";
+import { quickFingerprint } from "./fingerprint.js";
+import { OriginalRecycleJournal, recycleVerifiedOriginal, type RecycleRecovery } from "./recycle-original.js";
+import type { SourceRecord } from "../storage/book-repository.js";
 
 function readerErrorCode(code: import("../../formats/epub/errors.js").AdapterErrorCode): ReaderErrorCode {
   return code === "UNSUPPORTED_FORMAT" ? "FORMAT_NOT_SUPPORTED" : code;
@@ -38,6 +43,7 @@ function readerErrorCode(code: import("../../formats/epub/errors.js").AdapterErr
 
 export class LibraryService {
   private readonly books: BookRepository;
+  private readonly recycleJournal: OriginalRecycleJournal | undefined;
   /**
    * Resolved cover URL per book, together with the source revision it was resolved
    * for.
@@ -75,6 +81,39 @@ export class LibraryService {
     private readonly createCoverThumbnail?: CoverThumbnailer,
   ) {
     this.books = new BookRepository(db);
+    const profile = dataRoot ?? (db.name === ":memory:" ? undefined : dirname(db.name));
+    if (profile) this.recycleJournal = new OriginalRecycleJournal(profile, db);
+  }
+
+  private readonly relinkRecoveredOriginal = async (source: SourceRecord, path: string) => {
+    const facts = await quickFingerprint(path);
+    const current = this.books.getSourceForBook(source.bookId);
+    if (facts.isFile && current?.id === source.id && current.sourceRevision === source.sourceRevision
+      && current.sourcePath === source.sourcePath && current.fullContentHash === source.fullContentHash) {
+      this.books.relinkSource(source, path, facts, new Date().toISOString());
+      this.invalidateBookList();
+    }
+  };
+
+  async recoverRecycledOriginals() {
+    if (!this.recycleJournal) return [];
+    try {
+      return await this.recycleJournal.recoverPending(this.relinkRecoveredOriginal, source => this.markOriginalUnavailable(source));
+    } catch {
+      this.recycleJournal.recoveryUnavailable = true;
+      return [{ path: this.dataRoot ?? dirname(this.db.name), unresolved: true }];
+    }
+  }
+
+  private markOriginalUnavailable(source: SourceRecord) {
+    this.db.prepare(`UPDATE book_sources SET availability_status='unavailable'
+      WHERE id=? AND source_revision=? AND source_path=?`).run(source.id, source.sourceRevision, source.sourcePath);
+  }
+
+  getOriginalPathForReveal(bookId: string) {
+    const source = this.books.getSourceForBook(bookId);
+    if (!source) throw new ReaderError("BOOK_NOT_FOUND", "找不到这本书。");
+    return this.recycleJournal?.holdingFor(source) ?? source.sourcePath;
   }
 
   private forgetCover(bookId: string) {
@@ -95,62 +134,11 @@ export class LibraryService {
     this.listBooksInFlight = null;
   }
 
-  async importTxt(path: string, targetBookId?: string): Promise<BookSummary> {
-    if (extname(path).toLowerCase() !== ".txt") throw new ReaderError("FORMAT_NOT_SUPPORTED", "v0.1 仅支持 TXT 文件。");
-    const quick = await quickFingerprint(path);
-    if (!quick.isFile) throw new ReaderError("FILE_NOT_READABLE", "所选项目不是普通文件。");
-    if (quick.fileSize > 20 * 1024 * 1024) throw new ReaderError("FILE_TOO_LARGE", "v0.1 暂不导入超过 20 MiB 的 TXT。");
-    const hash = await fullContentHash(path);
-    const afterHash = await quickFingerprint(path);
-    if (afterHash.fingerprint !== quick.fingerprint || afterHash.modifiedAt !== quick.modifiedAt || afterHash.fileSize !== quick.fileSize) {
-      throw new ReaderError("FILE_NOT_READABLE", "The source changed while it was being imported. Please try again.");
-    }
-    const targetSource = targetBookId ? this.books.getSourceForBook(targetBookId) : undefined;
-    const targetBook = targetBookId ? this.books.getBook(targetBookId) : undefined;
-    if (targetBookId && (!targetSource || targetBook?.format !== "txt")) {
-      throw new ReaderError("BOOK_NOT_FOUND", "找不到要更新的 TXT 书目。");
-    }
-    const identical = this.books.findSourceByHash(hash, "txt");
-    if (!targetBookId && identical) {
-      this.db.prepare(`UPDATE book_sources SET source_path=?, quick_fingerprint=?, file_size=?, modified_at=?, availability_status='available', verified_at=? WHERE id=?`)
-        .run(path, quick.fingerprint, quick.fileSize, quick.modifiedAt, new Date().toISOString(), identical.id);
-      this.invalidateBookList();
-      return this.presentBook(this.books.getBook(identical.bookId)!);
-    }
-    const existingPath = this.books.findSourceByPath(path);
-    if (targetSource && existingPath && existingPath.bookId !== targetSource.bookId) {
-      throw new ReaderError("INVALID_REQUEST", "该文件已经属于另一本书。");
-    }
-    const existing = targetSource ?? existingPath;
-    const bookId = existing?.bookId ?? randomUUID();
-    const sourceRevision = randomUUID();
-    const document = await openTxt(path, sourceRevision);
-    const afterRead = await quickFingerprint(path);
-    if (afterRead.fingerprint !== quick.fingerprint || afterRead.modifiedAt !== quick.modifiedAt || afterRead.fileSize !== quick.fileSize) {
-      throw new ReaderError("FILE_NOT_READABLE", "The source changed while it was being imported. Please try again.");
-    }
-    const now = new Date().toISOString();
-    this.db.transaction(() => {
-      if (existing) {
-        this.db.prepare("UPDATE books SET title=?, author=?, updated_at=? WHERE id=?").run(document.title, document.author, now, bookId);
-        this.db.prepare(`UPDATE book_sources SET source_path=?, quick_fingerprint_version=?, quick_fingerprint=?, full_content_hash_algorithm='sha256', full_content_hash=?, file_size=?, modified_at=?, source_revision=?, availability_status='available', verified_at=? WHERE id=?`)
-          .run(path, quick.version, quick.fingerprint, hash, quick.fileSize, quick.modifiedAt, sourceRevision, now, existing.id);
-      } else {
-        this.db.prepare("INSERT INTO books(id,format,title,author,created_at,updated_at) VALUES (?,'txt',?,?,?,?)").run(bookId, document.title, document.author, now, now);
-        this.db.prepare(`INSERT INTO book_sources(id,book_id,source_path,quick_fingerprint_version,quick_fingerprint,full_content_hash_algorithm,full_content_hash,file_size,modified_at,source_revision,availability_status,verified_at)
-          VALUES (?,?,?,?,?,'sha256',?,?,?,?, 'available',?)`).run(randomUUID(), bookId, path, quick.version, quick.fingerprint, hash, quick.fileSize, quick.modifiedAt, sourceRevision, now);
-      }
-    })();
-    this.cachedTxtDocument = {
-      bookId,
-      sourceRevision,
-      quickFingerprint: quick.fingerprint,
-      fileSize: quick.fileSize,
-      modifiedAt: quick.modifiedAt,
-      document,
-    };
+  async importTxt(path: string, targetBookId?: string, encoding?: TxtEncoding): Promise<BookSummary> {
+    const book = await new LibraryAdmissionService(this.db).admitTxt(path, targetBookId, encoding);
+    this.forgetCover(book.id);
     this.invalidateBookList();
-    return this.presentBook(this.books.getBook(bookId)!);
+    return this.presentBook(book);
   }
 
   async listBooks() {
@@ -168,9 +156,10 @@ export class LibraryService {
   async removeBooks(bookIds: string[], options: {
     deleteOriginal?: boolean;
     moveToTrash?: (path: string) => Promise<void>;
+    onRecovery?: (recovery: RecycleRecovery) => void;
   } = {}) {
     const uniqueIds = [...new Set(bookIds)];
-    if (!uniqueIds.length || uniqueIds.some((id) => !id || id.length > 128 || /[\\/:]/.test(id))) {
+    if (!uniqueIds.length || uniqueIds.some((id) => !OpaqueBookIdSchema.safeParse(id).success)) {
       throw new ReaderError("INVALID_REQUEST", "至少选择一本有效书目。");
     }
     const placeholders = uniqueIds.map(() => "?").join(",");
@@ -181,23 +170,35 @@ export class LibraryService {
     let removed: typeof existing = existing;
     let failedToDelete = 0;
     if (options.deleteOriginal) {
-      if (!options.moveToTrash) throw new ReaderError("INVALID_REQUEST", "系统回收站不可用。");
+      if (!options.moveToTrash || !this.recycleJournal) throw new ReaderError("INVALID_REQUEST", "系统回收站不可用。");
       removed = [];
       for (const book of existing) {
-        const sources = this.db.prepare("SELECT source_path FROM book_sources WHERE book_id = ?")
-          .all(book.id) as Array<{ source_path: string }>;
+        const count = this.db.prepare("SELECT count(*) FROM book_sources WHERE book_id = ?").pluck();
         // A book with multiple source files needs a separate review; never move
         // only one of them while claiming that all originals were deleted.
-        if (sources.length !== 1) { failedToDelete += 1; continue; }
-        const path = sources[0]!.source_path;
+        const source = this.books.getSourceForBook(book.id);
+        if (count.get(book.id) !== 1 || !source || extname(source.sourcePath).toLowerCase() !== `.${book.format}`) {
+          failedToDelete += 1;
+          continue;
+        }
+        let recycledEntry: Awaited<ReturnType<OriginalRecycleJournal["begin"]>> = null;
         try {
-          const facts = await lstat(path);
-          if (!facts.isFile() || facts.isSymbolicLink()
-            || extname(path).toLowerCase() !== `.${book.format}`) {
+          const current = () => {
+            const stored = this.books.getSourceForBook(book.id);
+            return count.get(book.id) === 1 && stored?.id === source.id
+              && stored.sourcePath === source.sourcePath && stored.sourceRevision === source.sourceRevision
+              && stored.fullContentHash === source.fullContentHash;
+          };
+          const result = await recycleVerifiedOriginal(source, this.recycleJournal, current, options.moveToTrash, this.relinkRecoveredOriginal);
+          if (!result.recycled) {
+            if (result.recovery) {
+              if (result.recovery.unresolved) this.markOriginalUnavailable(source);
+              options.onRecovery?.(result.recovery);
+            }
             failedToDelete += 1;
             continue;
           }
-          await options.moveToTrash(path);
+          recycledEntry = result.entry;
         } catch {
           failedToDelete += 1;
           continue;
@@ -205,7 +206,20 @@ export class LibraryService {
         // The original is now recoverable from the OS recycle bin. Delete its
         // app record only after that succeeds, keeping failed books readable.
         try {
-          this.db.prepare("DELETE FROM books WHERE id = ?").run(book.id);
+          const deleted = this.db.transaction(() => {
+            const result = this.db.prepare(`DELETE FROM books WHERE id = ?
+            AND (SELECT count(*) FROM book_sources WHERE book_id = books.id) = 1
+            AND EXISTS (SELECT 1 FROM book_sources WHERE book_id = books.id AND id = ?
+              AND source_path = ? AND source_revision = ? AND full_content_hash = ?)`)
+              .run(book.id, source.id, source.sourcePath, source.sourceRevision, source.fullContentHash);
+            if (recycledEntry) this.recycleJournal!.commit(recycledEntry);
+            return result;
+          })();
+          if (recycledEntry) await this.recycleJournal.finish(recycledEntry).catch(() => undefined);
+          if (deleted.changes !== 1) {
+            failedToDelete += 1;
+            continue;
+          }
         } catch {
           throw new ReaderError("DATABASE_ERROR", "原文件已进入系统回收站，但书目未能移出，请检查系统回收站。");
         }
@@ -220,15 +234,18 @@ export class LibraryService {
     this.listBooksInFlight = null;
 
     if (this.dataRoot) {
-      const cacheRoot = this.dataRoot;
+      const cacheRoot = join(this.dataRoot, "publications");
       const cacheDirectories = removed
-        .filter((book) => book.format === "epub")
-        .map((book) => join(cacheRoot, "publications", book.id));
+        .filter(book => book.format === "epub" && OpaqueBookIdSchema.safeParse(book.id).success)
+        .map(book => join(cacheRoot, book.id));
       // Prepared EPUBs can contain many files. Cache cleanup is independent of
       // removing the library record and must not hold the confirmation dialog.
       setImmediate(() => {
-        void Promise.all(cacheDirectories.map((path) =>
-          rm(path, { recursive: true, force: true }).catch(() => undefined)));
+        if (!cacheDirectories.length) return;
+        void lstat(cacheRoot).then(cache => {
+          if (!cache.isDirectory() || cache.isSymbolicLink()) return;
+          return Promise.all(cacheDirectories.map(path => rm(path, { recursive: true, force: true })));
+        }).catch(() => undefined);
       });
     }
     return failedToDelete > 0
@@ -250,8 +267,8 @@ export class LibraryService {
       throw new ReaderError("DATABASE_ERROR", "EPUB cache root is unavailable.");
     }
     const admission = new LibraryAdmissionService(this.db);
-    let book = await admission.admitEpub(path, targetBookId);
-    let source = this.getSourceForBook(book.id);
+    const book = await admission.admitEpub(path, targetBookId);
+    const source = this.getSourceForBook(book.id);
     const jobs = new BookPreparationJobRepository(this.db);
     let job = jobs.get(book.id);
 
@@ -262,16 +279,15 @@ export class LibraryService {
       return this.presentBook(book);
     }
     if (job?.state === "ready") {
-      book = await admission.admitEpub(path, book.id);
-      source = this.getSourceForBook(book.id);
-      job = jobs.get(book.id);
+      job = jobs.requeueMissingCache(book.id, source.sourceRevision, new Date().toISOString());
     } else if (job?.state === "error") {
       job = jobs.retry(book.id, source.sourceRevision, new Date().toISOString());
     }
     if (!job || job.sourceRevision !== source.sourceRevision) {
       throw new ReaderError("DATABASE_ERROR", "EPUB preparation job is unavailable.");
     }
-    if (job.state === "queued" && !jobs.markPreparing(
+    if (job.state === "preparing") return this.getBook(book.id);
+    if (job.state !== "queued" || !jobs.markPreparing(
       book.id,
       source.sourceRevision,
       new Date().toISOString(),
@@ -350,6 +366,7 @@ export class LibraryService {
     const nextAuthor = input.author?.trim() ? input.author.trim() : null;
     const now = new Date().toISOString();
     this.db.transaction(() => {
+      this.books.keepEditedMetadata(bookId, existing.title !== nextTitle, existing.author !== nextAuthor);
       this.db.prepare("UPDATE books SET title=?, author=?, updated_at=? WHERE id=?")
         .run(nextTitle, nextAuthor, now, bookId);
       try {
@@ -367,65 +384,21 @@ export class LibraryService {
   }
 
   setReadingState(bookId: string, state: "unread" | "finished"): BookSummary {
-    const existing = this.books.getBook(bookId);
-    if (!existing) throw new ReaderError("BOOK_NOT_FOUND", "找不到要更新进度的书目。");
-    const source = this.books.getSourceForBook(bookId);
-    if (!source) throw new ReaderError("BOOK_NOT_FOUND", "找不到该书目的源文件记录。");
     const now = new Date().toISOString();
-    if (state === "unread") {
-      this.db.prepare("DELETE FROM reading_progress WHERE book_id=?").run(bookId);
-    } else {
-      const currentRow = this.db.prepare("SELECT locator_json FROM reading_progress WHERE book_id=?").get(bookId) as { locator_json: string } | undefined;
-      let locationObj: Record<string, unknown> | null = null;
-      if (currentRow?.locator_json) {
-        try {
-          const parsed = JSON.parse(currentRow.locator_json) as Record<string, unknown>;
-          if (parsed && typeof parsed === "object" && parsed.format === existing.format) {
-            locationObj = {
-              ...parsed,
-              sourceRevision: source.sourceRevision,
-              progression: { resource: 1, total: 1 },
-            };
-          }
-        } catch {
-          locationObj = null;
-        }
+    this.db.transaction(() => {
+      const existing = this.books.getBook(bookId);
+      if (!existing) throw new ReaderError("BOOK_NOT_FOUND", "找不到要更新进度的书目。");
+      const source = this.books.getSourceForBook(bookId);
+      if (!source) throw new ReaderError("BOOK_NOT_FOUND", "找不到该书目的源文件记录。");
+      this.db.prepare("UPDATE reading_sessions SET state='abandoned',ended_at=? WHERE book_id=? AND state='open'")
+        .run(now, bookId);
+      if (state === "unread") {
+        this.db.prepare("DELETE FROM completed_books WHERE book_id=?").run(bookId);
+        this.db.prepare("DELETE FROM reading_progress WHERE book_id=?").run(bookId);
+      } else {
+        this.db.prepare("INSERT OR IGNORE INTO completed_books(book_id) VALUES (?)").run(bookId);
       }
-      if (!locationObj) {
-        locationObj = existing.format === "txt"
-          ? {
-              locatorVersion: 1,
-              sourceRevision: source.sourceRevision,
-              format: "txt",
-              primary: {
-                kind: "txt",
-                chapterId: "finished",
-                characterOffset: 0,
-              },
-              progression: { resource: 1, total: 1 },
-              text: { exact: "", prefix: "", suffix: "" },
-            }
-          : {
-              locatorVersion: 1,
-              sourceRevision: source.sourceRevision,
-              format: "epub",
-              primary: {
-                kind: "epub",
-                spineIndex: 0,
-                spineHref: "end.xhtml",
-                engineLocator: {
-                  kind: "epub-cfi",
-                  value: "epubcfi(/6/2!/4/1:0)",
-                },
-              },
-              progression: { resource: 1, total: 1 },
-              text: { exact: "", prefix: "", suffix: "" },
-            };
-      }
-      this.db.prepare(`INSERT INTO reading_progress(book_id,locator_version,locator_json,source_revision,updated_at)
-        VALUES (?,1,?,?,?) ON CONFLICT(book_id) DO UPDATE SET locator_version=1,locator_json=excluded.locator_json,source_revision=excluded.source_revision,updated_at=excluded.updated_at`)
-        .run(bookId, JSON.stringify(locationObj), source.sourceRevision, now);
-    }
+    }).immediate();
     this.invalidateBookList();
     return this.getBook(bookId);
   }
@@ -508,12 +481,15 @@ export class LibraryService {
   getSourceForBook(bookId: string) {
     const source = this.books.getSourceForBook(bookId);
     if (!source) throw new ReaderError("BOOK_NOT_FOUND", "找不到这本书。");
+    if (this.recycleJournal?.holdingFor(source)) {
+      throw new ReaderError("SOURCE_UNAVAILABLE", "原件正在回收或等待恢复。");
+    }
     return source;
   }
 
   async isSourceCurrent(bookId: string, sourceRevision: string) {
     const source = this.books.getSourceForBook(bookId);
-    if (!source || source.sourceRevision !== sourceRevision) return false;
+    if (!source || source.sourceRevision !== sourceRevision || this.recycleJournal?.holdingFor(source)) return false;
     const facts = await quickFingerprint(source.sourcePath).catch(() => null);
     return Boolean(
       facts
@@ -553,9 +529,13 @@ export class LibraryService {
         && cached.fileSize === source.fileSize
         && cached.modifiedAt === source.modifiedAt
       ) {
-        return cached.document;
+        return { ...cached.document, sourceRevision: source.sourceRevision };
       }
-      const document = await openTxt(source.sourcePath, source.sourceRevision);
+      const document = await openTxt(source.sourcePath, source.sourceRevision, new SettingsRepository(this.db).getTxtEncoding(source.sourceRevision));
+      const current = this.getSourceForBook(bookId);
+      if (current.sourceRevision !== source.sourceRevision || current.sourcePath !== source.sourcePath) {
+        throw new ReaderError("SOURCE_CHANGED", "读取期间源文件已更新，请重新打开。");
+      }
       this.cachedTxtDocument = {
         bookId,
         sourceRevision: source.sourceRevision,
@@ -564,7 +544,7 @@ export class LibraryService {
         modifiedAt: source.modifiedAt,
         document,
       };
-      return document;
+      return { ...document, sourceRevision: source.sourceRevision };
     }
     catch (error) {
       if (error instanceof ReaderError) throw error;
@@ -574,10 +554,9 @@ export class LibraryService {
   }
 
   async getChapter(bookId: string, chapterId: string): Promise<ChapterContent> {
-    const source = this.getSourceForBook(bookId);
     const document = await this.readDocument(bookId);
     const chapter = document.chapters.find((item) => item.id === chapterId);
     if (!chapter) throw new ReaderError("BOOK_NOT_FOUND", "找不到指定章节。");
-    return { bookId, sourceRevision: source.sourceRevision, chapter, text: document.text.slice(chapter.startOffset, chapter.endOffset), totalCharacters: document.text.length };
+    return { bookId, sourceRevision: document.sourceRevision, chapter, text: document.text.slice(chapter.startOffset, chapter.endOffset), totalCharacters: document.text.length };
   }
 }

@@ -7,6 +7,17 @@ export type SeriesResolution = {
   ruleCodes: string[];
 };
 
+const PART_ORDER: Readonly<Record<string, number>> = { 上: 1, 中: 2, 下: 3 };
+
+function volumeOrder(result: SeriesResolution): number {
+  const part = result.volumeLabel?.match(/^([上中下])[卷巻篇]$/u)?.[1];
+  return result.volumeIndex ?? (part ? PART_ORDER[part] : Number.MAX_SAFE_INTEGER);
+}
+
+export function compareSeriesVolumes(left: SeriesResolution, right: SeriesResolution): number {
+  return volumeOrder(left) - volumeOrder(right);
+}
+
 const CHINESE_DIGITS: Record<string, number> = {
   "零": 0, "一": 1, "二": 2, "三": 3, "四": 4,
   "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
@@ -53,21 +64,13 @@ const VOLUME_PATTERNS: Array<{
   regex: RegExp;
   extract: (m: RegExpMatchArray) => { label: string; index: number | null; series: string };
 }> = [
-  // 第N卷 / 第N章 (Chinese numbered)
+  // Numbered volumes in Chinese and Japanese.
   {
-    regex: /^(.*?)\s*第([一二三四五六七八九十百千万\d]+)\s*[卷](?!\S)/u,
+    regex: /^(.*?)\s*第([零一二三四五六七八九十百千万\d]+)\s*([卷巻册冊部])(?:$|[\s:：～〜~（(])/u,
     extract: (m) => {
       const raw = m[2];
       const num = /^\d+$/.test(raw) ? parseInt(raw, 10) : parseChineseNumber(raw);
-      return { label: `第${raw}卷`, index: num, series: m[1].trim() };
-    },
-  },
-  // 第一卷 patterns (Chinese digit)
-  {
-    regex: /^(.*?)\s*第([一二三四五六七八九十百千万]+)\s*卷(?!\S)/u,
-    extract: (m) => {
-      const num = parseChineseNumber(m[2]);
-      return { label: `第${m[2]}卷`, index: num, series: m[1].trim() };
+      return { label: `第${raw}${m[3]}`, index: num, series: m[1].trim() };
     },
   },
   // Vol.N / Vol N
@@ -88,8 +91,8 @@ const VOLUME_PATTERNS: Array<{
   },
   // 上卷/中卷/下卷
   {
-    regex: /^(.*?)\s*([上中下])\s*卷(?!\S)/u,
-    extract: (m) => ({ label: `${m[2]}卷`, index: null, series: m[1].trim() }),
+    regex: /^(.*?)\s*([上中下])\s*([卷巻])(?!\S)/u,
+    extract: (m) => ({ label: `${m[2]}${m[3]}`, index: null, series: m[1].trim() }),
   },
   // 上篇/中篇/下篇
   {
@@ -108,12 +111,6 @@ const VOLUME_PATTERNS: Array<{
   },
 ];
 
-function isNumericTitleWord(text: string): boolean {
-  // Check if the title is just a number or starts with a number that's part of the title
-  // e.g., "86—不存在的战区—" or "Re:从零开始的异世界生活 01"
-  return /^\d+/.test(text) && !/\d+[卷章节篇部]/.test(text);
-}
-
 export function resolveSeries(input: {
   metadataTitle: string;
   displayFileName: string;
@@ -129,14 +126,6 @@ export function resolveSeries(input: {
     const match = cleaned.match(pattern.regex);
     if (match) {
       const result = pattern.extract(match);
-      // Guard: don't treat numeric title words as volume numbers
-      // (e.g., "86—不存在的战区—" should not parse as volume 86)
-      const seriesBeforeVolume = result.series;
-      if (isNumericTitleWord(seriesBeforeVolume) && result.index !== null && result.index > 0) {
-        // The "number" before the volume marker is likely part of the title
-        continue;
-      }
-
       ruleCodes.push("volume_pattern_match");
 
       return {
@@ -158,4 +147,13 @@ export function resolveSeries(input: {
     confidence: 0.5,
     ruleCodes: ["no_volume_detected"],
   };
+}
+
+export function resolveSeriesFromNames(metadataTitle: string | null, stem: string): SeriesResolution {
+  const fromMetadata = resolveSeries({ metadataTitle: metadataTitle ?? stem, displayFileName: stem });
+  if (fromMetadata.volumeLabel || !metadataTitle || metadataTitle === stem) return fromMetadata;
+
+  // File names often carry the volume number when the edition metadata omits it.
+  const fromFileName = resolveSeries({ metadataTitle: stem, displayFileName: stem });
+  return fromFileName.volumeLabel ? fromFileName : fromMetadata;
 }

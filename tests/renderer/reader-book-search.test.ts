@@ -17,4 +17,13 @@ describe("TXT whole-book search", () => {
     expect(await searchTxtBook("b", chapters, getChapter, "星")).toHaveLength(200);
     expect(getChapter).toHaveBeenCalledTimes(1);
   });
+  it("keeps offsets in the original text when a character before the hit expands on lowercase conversion", async () => {
+    const text = "İİİİ前綴关键字終";
+    const chapter = chapters[0];
+    const results = await searchTxtBook("b", [chapter], async () => ({
+      bookId: "b", sourceRevision: "r", chapter, text, totalCharacters: text.length,
+    }), "关键字");
+    expect(results[0].location.primary).toMatchObject({ characterOffset: 6 });
+    expect(results[0].endLocation?.primary).toMatchObject({ characterOffset: 9 });
+  });
 });

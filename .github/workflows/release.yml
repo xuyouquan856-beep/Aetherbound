@@ -34,7 +34,24 @@ jobs:
         env:
           READER_E2E_EXECUTABLE: release/distribution/win-unpacked/Aetherbound.exe
       - name: Verify reader settings and tools in packaged application
-        run: pnpm exec playwright test tests/e2e/reader-layout.e2e.ts tests/e2e/reading-tools.e2e.ts
+        run: >-
+          pnpm exec playwright test
+          tests/e2e/reader-layout.e2e.ts
+          tests/e2e/reading-tools.e2e.ts
+          tests/e2e/epub-compatibility.e2e.ts
+          tests/e2e/collection-notebook.e2e.ts
+          tests/e2e/reader-image-gallery.e2e.ts
+          tests/e2e/ui-migration.e2e.ts
+          tests/e2e/removal-with-original.e2e.ts
+          tests/e2e/single-instance.e2e.ts
+          tests/e2e/txt-continuity.e2e.ts
+          tests/e2e/library-backup.e2e.ts
+          tests/e2e/txt-encoding.e2e.ts
+          tests/e2e/command-palette.e2e.ts
+          tests/e2e/library-dialogs.e2e.ts
+          tests/e2e/import-notices.e2e.ts
+          tests/e2e/sidebar-motto.e2e.ts
+          tests/e2e/external-open.e2e.ts
         env:
           READER_E2E_EXECUTABLE: release/distribution/win-unpacked/Aetherbound.exe
       - name: Install, launch, and uninstall on disposable runner
@@ -76,6 +93,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" --json id > /dev/null 2>&1; then
+            echo "Release already exists for $GITHUB_REF_NAME"
+            exit 0
+          fi
           args=(--draft --verify-tag --generate-notes)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" release-assets/* "${args[@]}"

@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { TxtEncodings, type TxtEncoding } from "../../shared/txt-encodings.js";
 import {
   DefaultReaderShortcutProfile,
   DefaultReadingAppearance,
@@ -54,6 +55,15 @@ export class SettingsRepository {
   getManagedFolderPath(): string | null {
     const value = this.read("librarianManagedFolder");
     return typeof value === "string" && value ? value : null;
+  }
+
+  getTxtEncoding(sourceRevision: string): TxtEncoding | undefined {
+    const value = this.read(`txtEncoding:${sourceRevision}`);
+    return TxtEncodings.find(encoding => encoding === value);
+  }
+
+  saveTxtEncoding(sourceRevision: string, encoding: TxtEncoding) {
+    this.write(`txtEncoding:${sourceRevision}`, encoding);
   }
 
   saveManagedFolderPath(value: string) {

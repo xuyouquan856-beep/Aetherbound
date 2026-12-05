@@ -1,4 +1,3 @@
-import { TransitionPresence } from "../shell/TransitionPresence.js";
 import { FolderOpen, FolderPlus, Plus } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState } from "react";
 import type {
@@ -123,14 +122,14 @@ export function CollectionsPage({
         </div>
       )}
 
-      <TransitionPresence>{creating && (
+      {creating && (
         <CollectionEditorDialog
           mode="create"
           busy={busy}
           onSave={create}
           onCancel={() => setCreating(false)}
         />
-      )}</TransitionPresence>
+      )}
     </section>
   );
 }

@@ -1,5 +1,5 @@
-import { app } from "electron";
 import { realpath } from "node:fs/promises";
+import { ReaderExtrasService } from "../reader-extras.js";
 import { createBookTextExtractor } from "../../backend/indexing/book-text-extractor.js";
 import { TextIndexer } from "../../backend/indexing/text-indexer.js";
 import { BookPreparationCoordinator } from "../../backend/library/book-preparation-coordinator.js";
@@ -37,8 +37,8 @@ import { coverThumbnailer } from "../covers/cover-thumbnail.js";
 import { moveFileToRecycleBin } from "../trash/recycle-bin.js";
 import { recycleManagedFile } from "../../backend/library-scan/recycle-file.js";
 
-export function createServices() {
-  const opened = openDatabase(process.env.READER_DATA_ROOT || app.getPath("userData"));
+export function createServices(dataRoot: string) {
+  const opened = openDatabase(dataRoot);
   const library = new LibraryService(opened.db, opened.dataRoot, coverThumbnailer);
   const epubBinary = new PreparedEpubBinaryService(
     (bookId, sourceRevision) =>
@@ -65,7 +65,6 @@ export function createServices() {
   });
   // EPUB books gain an indexable revision when preparation finishes; TXT books are
   // readable immediately and were previously never enqueued at all.
-  textIndexer.recoverPending();
   const importer = new LibraryImportService({ admission, preparations, textIndexer });
   const collections = new CustomCollectionService(opened.db, library);
 
@@ -73,6 +72,7 @@ export function createServices() {
 
   return {
     db: opened,
+    readerExtras: new ReaderExtrasService(opened.db),
     admission,
     importer,
     collections,

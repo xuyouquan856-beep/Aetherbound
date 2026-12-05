@@ -31,6 +31,62 @@ const input = {
 };
 
 describe("reading records", () => {
+  it("never resurrects an old thought after an explicit clear and another highlight",()=>{
+    const opened=setup();
+    try {
+      const service=new ReadingRecordsService(opened.db);
+      const mark=service.save({...input,kind:"note",note:"当前想法",enabled:false});
+      opened.db.prepare(`INSERT INTO reading_records(id,kind,book_id,book_title,author,text,note,color,location_json,location_key,end_location_json,enabled,pinned,created_at,updated_at)
+        SELECT '00000000-0000-4000-8000-000000000002','note',book_id,book_title,author,text,'旧想法',color,location_json,location_key,end_location_json,0,0,'2020-01-01','2020-01-01' FROM reading_records WHERE id=?`).run(mark.id);
+      service.save({...input,id:mark.id,kind:"note",note:"",enabled:false});
+      expect(service.save({...input,kind:"highlight",note:"",enabled:false})).toMatchObject({id:mark.id,kind:"highlight",note:""});
+    } finally {opened.close();}
+  });
+
+  it("deletes an anchored legacy annotation group atomically while keeping its collected quote",()=>{
+    const opened=setup();
+    try {
+      const service=new ReadingRecordsService(opened.db);
+      const mark=service.save({...input,kind:"highlight",note:"",enabled:false});
+      const legacy="00000000-0000-4000-8000-000000000001";
+      opened.db.prepare(`INSERT INTO reading_records(id,kind,book_id,book_title,author,text,note,color,location_json,location_key,end_location_json,enabled,pinned,created_at,updated_at)
+        SELECT ?,'note',book_id,book_title,author,text,'旧想法',color,location_json,location_key,end_location_json,0,0,created_at,updated_at FROM reading_records WHERE id=?`).run(legacy,mark.id);
+      const quote=service.save(input);
+      const different=service.save({...input,kind:"note",text:"另一处原文",note:"不同批注"});
+      opened.db.exec(`CREATE TRIGGER prevent_partial_delete BEFORE DELETE ON reading_records WHEN OLD.id='${legacy}' BEGIN SELECT RAISE(ABORT,'disk failure'); END`);
+      expect(()=>service.remove({id:mark.id,includeAnchorGroup:true} as any)).toThrow();
+      expect(service.get(mark.id)).toBeDefined();expect(service.get(legacy)).toBeDefined();
+      opened.db.exec("DROP TRIGGER prevent_partial_delete");
+      service.remove({id:mark.id,includeAnchorGroup:true} as any);
+      expect(service.get(mark.id)).toBeUndefined();expect(service.get(legacy)).toBeUndefined();
+      expect(service.get(quote.id)).toBeDefined();expect(service.get(different.id)).toBeDefined();
+    } finally {opened.close();}
+  });
+
+  it("keeps a curated quote unchanged when the reader collects it again", () => {
+    const opened = setup();
+    try {
+      const service = new ReadingRecordsService(opened.db);
+      const quote = service.save({ ...input, note: "收藏备注", excerpt: "首页节选", enabled: false, pinned: true });
+      expect(service.save({ ...input, location:{...location,progression:{resource:.6}}, note: "", enabled: true, pinned: false })).toMatchObject({id:quote.id,note:"收藏备注",excerpt:"首页节选",enabled:false,pinned:true});
+      const bookmark = service.save({...input,kind:"bookmark",note:"自己取的名字"});
+      expect(service.save({...input,kind:"bookmark",note:"默认章节名"})).toMatchObject({id:bookmark.id,note:"自己取的名字"});
+    } finally { opened.close(); }
+  });
+  it("adds a thought to the existing highlight and never erases it on repeat highlighting", () => {
+    const opened = setup();
+    try {
+      const service = new ReadingRecordsService(opened.db);
+      const mark = service.save({ ...input, kind: "highlight", note: "", enabled: false });
+      const note = service.save({ ...input, kind: "note", note: "我的想法", enabled: false });
+      expect(note.id).toBe(mark.id);
+      expect(service.list({ bookId: "book-1" })).toHaveLength(1);
+      const recolored = service.save({ ...input, kind: "highlight", note: "", color: "pink", enabled: false });
+      expect(recolored).toMatchObject({ id: mark.id, kind: "note", note: "我的想法", color: "pink" });
+      service.save(input);
+      expect(service.list({ bookId: "book-1" })).toHaveLength(2);
+    } finally { opened.close(); }
+  });
   it("saves, updates, and persists records with authoritative source metadata", () => {
     const opened = setup();
     const records = new ReadingRecordsService(opened.db);
@@ -71,6 +127,23 @@ describe("reading records", () => {
     opened.close();
   });
 
+  it("allows metadata edits after source replacement while rejecting edits to a stale locator", () => {
+    const opened = setup();
+    try {
+      const records = new ReadingRecordsService(opened.db);
+      const endLocation = { ...location, primary: { ...location.primary, characterOffset: 18 } };
+      const quote = records.save({ ...input, endLocation });
+      opened.db.prepare("UPDATE book_sources SET source_revision=? WHERE id=?").run("revision-2", "source-1");
+
+      expect(records.save({ ...input, id: quote.id, endLocation, note: "Edited note", pinned: true }))
+        .toMatchObject({ id: quote.id, location, endLocation, note: "Edited note", pinned: true });
+      expect(() => records.save({ ...input, id: quote.id, endLocation: location }))
+        .toThrow(expect.objectContaining({ code: "SOURCE_CHANGED" }));
+    } finally {
+      opened.close();
+    }
+  });
+
   it("deduplicates bookmarks by location and quotes by source text", () => {
     const opened = setup();
     const records = new ReadingRecordsService(opened.db);
@@ -84,4 +157,22 @@ describe("reading records", () => {
     expect(records.list({})).toHaveLength(3);
     opened.close();
   });
+});
+it("looks up a selected phrase only in this book and its shared collections", () => {
+  const opened = setup();
+  try {
+    const { db } = opened;
+    const records = new ReadingRecordsService(db);
+    for (const book of ["volume-two", "outside"]) {
+      db.prepare("INSERT INTO books(id,format,title,created_at,updated_at) VALUES (?,'txt',?,'now','now')").run(book, book);
+    }
+    db.exec("INSERT INTO collections VALUES ('series','系列','系列','now','now')");
+    for (const book of ["book-1", "volume-two"]) db.prepare("INSERT INTO collection_books VALUES ('series',?,0,'now')").run(book);
+    const first = records.save({ ...input, text: "原文中的星野" });
+    const second = records.save({ ...input, bookId: "volume-two", location: null, note: "星野在上一卷出现" });
+    records.save({ ...input, bookId: "outside", location: null, note: "星野" });
+    records.save({ ...input, text: "另一段", note: "" });
+    expect(records.list({ bookId: "book-1", relatedText: "星野" }).map(item => item.id)).toEqual([first.id, second.id]);
+    expect(records.list({ bookId: "book-1", relatedText: "%" })).toEqual([]);
+  } finally { opened.close(); }
 });

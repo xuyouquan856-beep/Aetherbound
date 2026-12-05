@@ -1,3 +1,4 @@
+import { isFinished } from "./reading-status.js";
 import type { BookSummary } from "../../../../shared/contracts.js";
 import { matchesBookQuery } from "./matchesBookQuery.js";
 import {
@@ -28,9 +29,9 @@ const MetadataCollator = new Intl.Collator("zh-CN", {
 });
 
 function matchesFilter(book: BookSummary, filter: LibraryFilter): boolean {
-  if (filter === "unread") return book.progress === 0;
-  if (filter === "reading") return book.progress > 0 && book.progress < 0.995;
-  if (filter === "finished") return book.progress >= 0.995;
+  if (filter === "unread") return book.progress === 0 && !isFinished(book);
+  if (filter === "reading") return book.progress > 0 && !isFinished(book);
+  if (filter === "finished") return isFinished(book);
   if (filter === "epub" || filter === "txt") return book.format === filter;
   return true;
 }

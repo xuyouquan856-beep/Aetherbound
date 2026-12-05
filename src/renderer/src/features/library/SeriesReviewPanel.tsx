@@ -21,13 +21,14 @@ export function SeriesReviewPanel({
   suggestion, libraryBooks, collections, busy,
   onGetCollection, onCreateCollection, onAddBooksToCollection, onDone, onCancel,
 }: Props) {
-  const [selected, setSelected] = useState<Set<string>>(() => new Set(suggestion.bookIds));
+  const [selected, setSelected] = useState<Set<string>>(() =>
+    new Set(suggestion.bookIds.filter((id) => !suggestion.ambiguousBookIds.includes(id))));
   const [query, setQuery] = useState("");
   const [targetMode, setTargetMode] = useState<"existing" | "new">(
     suggestion.targetCollectionId ? "existing" : "new",
   );
   const [targetId, setTargetId] = useState(suggestion.targetCollectionId ?? collections[0]?.id ?? "");
-  const [newName, setNewName] = useState(suggestion.name);
+  const [newName, setNewName] = useState(suggestion.author ? `${suggestion.name}（${suggestion.author}）` : suggestion.name);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [targetDetails, setTargetDetails] = useState<CollectionDetails | null>(null);
@@ -37,7 +38,10 @@ export function SeriesReviewPanel({
   const [visibleTargetBooks, setVisibleTargetBooks] = useState(40);
   const [reloadTarget, setReloadTarget] = useState(0);
   const disabled = busy || working;
-  const selectedBooks = useMemo(() => libraryBooks.filter((book) => selected.has(book.id)), [libraryBooks, selected]);
+  const booksById = useMemo(() => new Map(libraryBooks.map((book) => [book.id, book])), [libraryBooks]);
+  const selectedBooks = [...selected].map((id) => booksById.get(id)).filter((book): book is BookSummary => book !== undefined);
+  const alternateEditions = suggestion.ambiguousBookIds.map((id) => booksById.get(id))
+    .filter((book): book is BookSummary => book !== undefined);
   const currentTarget = targetMode === "existing" && targetDetails?.id === targetId ? targetDetails : null;
   const targetBookIds = useMemo(() => new Set(currentTarget?.books.map((book) => book.id) ?? []), [currentTarget]);
   const targetTitles = useMemo(() => new Set(currentTarget?.books.map((book) => comparableTitle(book.title)) ?? []), [currentTarget]);
@@ -115,7 +119,7 @@ export function SeriesReviewPanel({
   return <section className="series-review" aria-label={`检查系列《${suggestion.name}》`}>
     <header className="series-review__header">
       <button className="button" type="button" onClick={onCancel} disabled={disabled}><ArrowLeft size={16} />返回建议</button>
-      <div><h2>检查《{suggestion.name}》</h2><p>只是识别建议；确认后才会修改珍藏。</p></div>
+      <div><h2>检查《{suggestion.name}》</h2><p>{suggestion.author && `${suggestion.author} · `}只是识别建议；确认后才会修改珍藏。</p></div>
     </header>
     <div className="series-review__columns">
       <div className="series-review__books">
@@ -129,6 +133,14 @@ export function SeriesReviewPanel({
               <button type="button" aria-label={`移出建议《${book.title}》`} disabled={disabled} onClick={() => toggle(book.id)}><X size={16} /></button>
             </li>)}
           </ul>}
+        {alternateEditions.length > 0 && <div className="series-review__results" role="group" aria-label="卷号重复的版本">
+          <p>这些版本的卷号重复，请选择要加入的书。</p>
+          {alternateEditions.map((book) => <label key={book.id}>
+            <input type="checkbox" checked={selected.has(book.id)} disabled={disabled} onChange={() => toggle(book.id)} />
+            <SeriesBookCover book={book} />
+            <span className="series-review__book-copy"><strong>{book.title}</strong><small>{bookStatus(book)}</small></span>
+          </label>)}
+        </div>}
         <label className="series-review__search">
           <span>补入漏掉的书</span>
           <input type="search" aria-label="查找漏掉的书" placeholder="搜索书名或作者，跨全部书籍查找" value={query} onChange={(event) => setQuery(event.target.value)} />

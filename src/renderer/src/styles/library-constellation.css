@@ -13,6 +13,15 @@
   color: var(--library-ink);
 }
 .app-shell__workspace { background: var(--library-night); }
+.fulltext-search-page .search-bar-row { display: flex; gap: 12px; margin-block: 24px; }
+.fulltext-search-page .library-page-title h1 { font-family: SimSun, serif; font-size: 32px; font-weight: 700; margin-block: 0; }
+.fulltext-search-page .search-input { flex: 1; min-width: 0; padding: 12px; background: var(--library-panel); color: var(--library-ink); border: 1px solid var(--library-line); border-radius: 8px; }
+.fulltext-search-page .search-input::placeholder { color: var(--library-muted); }
+.search-index-status { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; color: var(--library-muted); }
+.fulltext-search-page .search-result-link { width: 100%; text-align: left; padding: 18px; color: var(--library-ink); border: 1px solid var(--library-line); background: var(--library-panel); border-radius: 8px; cursor: pointer; }
+.fulltext-search-page .search-result-snippet { display: block; margin-top: 12px; line-height: 1.7; }
+.fulltext-search-page .search-results { display: grid; gap: 12px; padding: 0; list-style: none; }
+.fulltext-search-page .search-result-highlight { background: #d8edff; color: #10213a; }
 .app-shell__page {
   position: relative;
   isolation: isolate;
@@ -69,7 +78,6 @@
 .app-sidebar__settings:hover, .app-sidebar__settings.app-sidebar__item--active { color: var(--library-blue); background: rgb(104 193 235 / 10%); }
 .app-sidebar__poem { position: relative; display: grid; gap: 3px; margin: auto 12px 24px; padding: 26px 0 38px; color: rgb(169 194 217 / 64%); font: italic 18px/1.4 Georgia, serif; }
 .app-sidebar__poem em { color: rgb(203 231 249 / 72%); }
-.app-sidebar__poem svg { position: absolute; right: 3px; bottom: 0; width: 34px; height: 34px; opacity: .7; transform: rotate(-18deg); animation: library-wing 8s ease-in-out infinite; }
 .app-sidebar__motion { display: flex; align-items: center; gap: 10px; min-height: 38px; margin: 0 6px 10px; padding: 0 10px; border: 1px solid transparent; color: var(--library-muted); background: transparent; cursor: pointer; text-align: left; font-size: 11px; }
 .app-sidebar__motion:hover, .app-sidebar__motion[aria-pressed="true"] { color: var(--library-blue); background: rgb(104 193 235 / 8%); }
 .app-sidebar__motion i { width: 23px; height: 12px; margin-left: auto; border-radius: 8px; background: #385f88; position: relative; }
@@ -109,22 +117,21 @@
 .reading-line { display: flex; flex-wrap: wrap; gap: 18px; color: var(--library-muted); font-size: 13px; }
 .progress-label { color: var(--library-blue); }
 .progress-track { position: relative; width: min(390px, 100%); height: 3px; margin: 26px 0 26px; background: rgb(174 220 244 / 20%); }
-.progress-track > span { display: block; height: 100%; background: linear-gradient(90deg, var(--library-cyan), var(--library-blue)); box-shadow: 0 0 12px rgb(99 216 255 / 55%); }
-.progress-track > i { position: absolute; top: 50%; right: -4px; color: var(--library-blue); transform: translateY(-50%); }
+.progress-track__fill { position: relative; display: block; height: 100%; background: linear-gradient(90deg, var(--library-cyan), var(--library-blue)); box-shadow: 0 0 12px rgb(99 216 255 / 55%); }
 .primary-button { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 17px; border: 1px solid rgb(167 236 255 / 60%); border-radius: 4px; color: #06172c; background: var(--library-blue); box-shadow: 0 0 26px rgb(99 216 255 / 16%); cursor: pointer; font-weight: 700; }
 .primary-button:hover { background: #d9f8ff; box-shadow: 0 0 30px rgb(99 216 255 / 35%); }
 .home-hero__art { position: relative; min-height: 420px; }
 .hero-orbit { position: absolute; border: 1px solid rgb(140 220 255 / 22%); border-radius: 50%; transform: rotate(-19deg); }
 .hero-orbit--one { width: 360px; height: 210px; top: 100px; left: 50%; transform: translateX(-50%) rotate(-18deg); }
 .hero-orbit--two { width: 300px; height: 180px; top: 116px; left: 50%; transform: translateX(-50%) rotate(32deg); }
-.hero-cover { position: absolute; display: block; width: min(190px, 42%); filter: drop-shadow(0 18px 24px rgb(0 0 0 / 30%)); }
+.hero-cover { position: absolute; display: block; width: min(190px, 42%); }
 .hero-cover .book-tile { width: 100%; }
 .hero-cover .book-tile__copy { display: none; }
 .hero-cover--back { top: 82px; left: 14%; transform: rotate(-10deg); opacity: .72; }
 .hero-cover--front { top: 42px; right: 13%; transform: rotate(8deg); }
 .hero-butterfly-flight { position: absolute; z-index: 3; top: 32px; left: 12%; width: 82px; height: 82px; opacity: .52; filter: drop-shadow(0 0 10px rgb(99 216 255 / 60%)); animation: library-drift-one 18s ease-in-out infinite alternate; }
 .hero-butterfly { width: 100%; height: 100%; animation: library-wing 7s ease-in-out infinite; }
-.hero-butterfly-flight::before, .sky-butterfly::before, .app-sidebar__poem svg::before { content: ""; position: absolute; width: 52px; height: 8px; left: -42px; top: 55%; border-radius: 50%; background: linear-gradient(90deg, transparent, rgb(133 233 255 / 55%), transparent); filter: blur(4px); transform: rotate(-25deg); opacity: .7; }
+.hero-butterfly-flight::before, .sky-butterfly::before { content: ""; position: absolute; width: 52px; height: 8px; left: -42px; top: 55%; border-radius: 50%; background: linear-gradient(90deg, transparent, rgb(133 233 255 / 55%), transparent); filter: blur(4px); transform: rotate(-25deg); opacity: .7; }
 .sky-butterfly::before { left: -24px; width: 36px; }
 .hero-art-caption { position: absolute; right: 4%; bottom: 24px; color: var(--library-muted); font-size: 10px; letter-spacing: .18em; }
 .hero-art-caption i { display: inline-block; width: 22px; height: 1px; margin: 0 9px 3px; background: var(--library-cyan); }
@@ -274,7 +281,7 @@
 .app-shell--collections .collection-book-list > li[data-drop-position="before"] { box-shadow: inset 0 3px var(--library-cyan); }
 .app-shell--collections .collection-book-list > li[data-drop-position="after"] { box-shadow: inset 0 -3px var(--library-cyan); }
 .app-shell--collections .collection-add-dialog { border-color: var(--library-line); color: var(--library-ink); background: var(--library-panel); }
-.app-shell[data-motion="off"] .living-sky i, .app-shell[data-motion="off"] .sky-butterfly, .app-shell[data-motion="off"] .sky-sparkle, .app-shell[data-motion="off"] .hero-butterfly-flight, .app-shell[data-motion="off"] .hero-butterfly, .app-shell[data-motion="off"] .app-sidebar__poem svg, .app-shell[data-motion="off"] .quote-home__text { animation: none; }
+.app-shell[data-motion="off"] .living-sky i, .app-shell[data-motion="off"] .sky-butterfly, .app-shell[data-motion="off"] .sky-sparkle, .app-shell[data-motion="off"] .hero-butterfly-flight, .app-shell[data-motion="off"] .hero-butterfly, .app-shell[data-motion="off"] .quote-home__text { animation: none; }
 .app-shell[data-motion="off"] .hero-butterfly-flight, .app-shell[data-motion="off"] .sky-butterfly { transform: none; }
 @media (max-width: 800px) {
   .app-sidebar { width: 78px; padding-inline: 10px; }

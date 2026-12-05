@@ -147,6 +147,25 @@ afterEach(() => {
 });
 
 describe("TXT reader", () => {
+  it("keeps the readable chapter when opening an older bookmark whose chapter was removed", async () => {
+    const api = createApi();
+    render(<ReaderView
+      api={api}
+      details={details(restoredLocation)}
+      appearance={DefaultReadingAppearance}
+      shortcuts={DefaultReaderShortcutProfile}
+      onAppearanceChange={vi.fn()}
+      onShortcutsChange={vi.fn()}
+      onBack={vi.fn()}
+      initialLocation={{ ...restoredLocation, primary: { ...restoredLocation.primary, chapterId: "legacy-false-heading" } }}
+      active
+    />);
+    await screen.findByRole("heading", { name: "第二章 清晨" });
+    expect(screen.getByRole("alert")).toHaveTextContent("已保留阅读记录");
+    expect(api.reader.getChapter).toHaveBeenCalledWith("book-1", "chapter-2");
+    expect(api.reader.getChapter).not.toHaveBeenCalledWith("book-1", "legacy-false-heading");
+  });
+
   it("opens tools from the text surface without an invisible centre button", async () => {
     render(<ReaderView api={createApi()} details={details()} appearance={DefaultReadingAppearance} shortcuts={DefaultReaderShortcutProfile} onAppearanceChange={vi.fn()} onShortcutsChange={vi.fn()} onBack={vi.fn()} />);
     await screen.findByRole("heading", { name: "第一章 雨夜" });
@@ -156,13 +175,14 @@ describe("TXT reader", () => {
     fireEvent.click(body, { clientX: 150, clientY: 150 });
     expect(screen.getByRole("navigation", { name: "阅读工具栏" })).toBeInTheDocument();
     expect(screen.getByLabelText("目录", { selector: "aside" })).toHaveAttribute("data-open", "false");
-    fireEvent.click(screen.getByRole("button", { name: /^目录$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "阅读导航" }));
     expect(screen.getByLabelText("目录", { selector: "aside" })).toHaveAttribute("data-open", "true");
     expect(screen.getByLabelText("阅读外观", { selector: "aside" })).toHaveAttribute("data-open", "false");
     fireEvent.click(screen.getByRole("button", { name: "阅读外观设置" }));
-    expect(screen.getByLabelText("目录", { selector: "aside" })).toHaveAttribute("data-open", "false");
+    expect(screen.getByLabelText("目录", { selector: "aside" })).toHaveAttribute("data-open", "true");
     expect(screen.getByLabelText("阅读外观", { selector: "aside" })).toHaveAttribute("data-open", "true");
     fireEvent.click(screen.getByRole("button", { name: "收起阅读外观" }));
+    fireEvent.keyDown(window, { code: "Escape" });
     expect(screen.getByRole("button", { name: "下一页" })).toBeEnabled();
   });
 
@@ -170,11 +190,14 @@ describe("TXT reader", () => {
     render(<Harness api={createApi()} />);
     await screen.findByRole("heading", { name: "第一章 雨夜" });
     const body = screen.getByRole("article", { name: "正文" });
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
     const range = document.createRange(); range.selectNodeContents(body.querySelectorAll("p")[1]);
-    window.getSelection()?.addRange(range);
+    selection.addRange(range);
+    expect(selection.toString()).toBe("窗外落着雨。");
     fireEvent.pointerDown(body); fireEvent.click(body);
     expect(screen.queryByRole("navigation", { name: "阅读工具栏" })).not.toBeInTheDocument();
-    window.getSelection()?.removeAllRanges();
+    selection.removeAllRanges();
   });
 
   it("clears pointer focus from a page-turn edge after closing the panels", async () => {
@@ -223,7 +246,7 @@ describe("TXT reader", () => {
     expect(screen.getByLabelText("阅读外观", { selector: "aside" })).toHaveAttribute("data-open", "false");
   });
 
-  it("keeps the reading surface immersive and opens one overlay panel at a time", async () => {
+  it("keeps the reading surface immersive and keeps independent sidebars and closes them one at a time", async () => {
     const api = createApi();
     const onBack = vi.fn();
     render(<ReaderView
@@ -245,14 +268,15 @@ describe("TXT reader", () => {
 
     fireEvent.keyDown(window, { code: "KeyC" });
     expect(screen.getByRole("complementary", { name: "目录" })).toHaveAttribute("data-open", "true");
-    expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "下一页" })).toBeEnabled();
     fireEvent.keyDown(window, { code: "KeyV" });
-    expect(screen.getByLabelText("目录", { selector: "aside" })).toHaveAttribute("data-open", "false");
+    expect(screen.getByLabelText("目录", { selector: "aside" })).toHaveAttribute("data-open", "true");
     expect(screen.getByRole("complementary", { name: "阅读外观" })).toHaveAttribute("data-open", "true");
     expect(screen.getByRole("slider", { name: "亮度" })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { code: "Escape" });
     expect(screen.getByLabelText("阅读外观", { selector: "aside" })).toHaveAttribute("data-open", "false");
+    fireEvent.keyDown(window, { code: "Escape" });
     expect(screen.getByRole("button", { name: "下一页" })).toBeEnabled();
     expect(onBack).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { code: "Escape" });
@@ -277,7 +301,7 @@ describe("TXT reader", () => {
     await waitFor(() => expect(api.settings.updateAppearance).toHaveBeenCalledWith(
       expect.objectContaining({ brightness: 95 }),
     ));
-    expect(screen.getByTestId("reader-brightness")).toHaveStyle({ "--reader-dim": "0.05" });
+    expect(screen.getByTestId("reader-brightness")).toHaveStyle({ "--reader-dim": "0.036" });
 
     const f11 = new KeyboardEvent("keydown", { code: "F11", cancelable: true });
     window.dispatchEvent(f11);
@@ -292,6 +316,8 @@ describe("TXT reader", () => {
     await screen.findByRole("heading", { name: "第一章 雨夜" });
 
     fireEvent.keyDown(window, { code: "KeyV" });
+    fireEvent.click(screen.getByRole("tab", { name: "更多" }));
+    fireEvent.click(screen.getByText("键盘快捷键", { selector: "summary" }));
     const capture = screen.getByRole("button", { name: "修改下一页的第一个按键" });
     fireEvent.click(capture);
     fireEvent.keyDown(capture, { code: "KeyK" });
@@ -402,14 +428,16 @@ describe("TXT reader", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "夜间主题" }));
     await waitFor(() => expect(api.settings.updateAppearance).toHaveBeenCalledWith(expect.objectContaining({ theme: "night" })));
-    expect(screen.getByRole("button", { name: "夜间主题" })).toHaveAttribute("data-active", "true");
+    expect(screen.getByRole("button", { name: "夜间主题" })).toHaveAttribute("aria-pressed", "true");
 
+    fireEvent.click(screen.getByRole("tab", { name: "排版" }));
     fireEvent.change(screen.getByRole("slider", { name: "段间距" }), { target: { value: "0.8" } });
     await waitFor(() => expect(api.settings.updateAppearance).toHaveBeenCalledWith(
       expect.objectContaining({ paragraphSpacing: 0.8 }),
     ));
     expect(article).toHaveStyle({ "--reader-paragraph-spacing": "0.8em" });
 
+    fireEvent.click(screen.getByText("精细间距与粗细", { selector: "summary" }));
     fireEvent.change(screen.getByRole("slider", { name: "字距" }), { target: { value: "0.06" } });
     await waitFor(() => expect(api.settings.updateAppearance).toHaveBeenCalledWith(
       expect.objectContaining({ letterSpacing: 0.06 }),
@@ -446,13 +474,15 @@ describe("TXT reader", () => {
     await screen.findByRole("heading", { name: "第一章 雨夜" });
 
     fireEvent.keyDown(window, { code: "KeyF", ctrlKey: true });
-    const searchInput = await screen.findByPlaceholderText("搜索本书正文");
+    const searchInput = await screen.findByRole("textbox", { name: "搜索本书正文" });
     expect(searchInput).toHaveFocus();
 
     fireEvent.keyDown(searchInput, { code: "Escape" });
-    expect(screen.queryByPlaceholderText("搜索本书正文")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("书内搜索", { selector: "aside" })).toHaveAttribute("data-open", "false");
 
     fireEvent.keyDown(window, { code: "KeyV" });
+    fireEvent.click(screen.getByRole("tab", { name: "更多" }));
+    fireEvent.click(screen.getByText("键盘快捷键", { selector: "summary" }));
     const capture = screen.getByRole("button", { name: "修改书内搜索的第一个按键" });
     fireEvent.click(capture);
     fireEvent.keyDown(capture, { code: "Slash" });
@@ -470,7 +500,7 @@ describe("TXT reader", () => {
     ).toHaveTextContent("Slash"));
 
     fireEvent.keyDown(window, { code: "Slash" });
-    expect(await screen.findByPlaceholderText("搜索本书正文")).toHaveFocus();
+    expect(await screen.findByRole("textbox", { name: "搜索本书正文" })).toHaveFocus();
   });
 
   it("supports TXT paginated layout, chapter-end continuation button, and per-book appearance override", async () => {
@@ -482,11 +512,14 @@ describe("TXT reader", () => {
     expect(screen.getByRole("button", { name: "继续阅读：第二章 清晨" })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { code: "KeyV" });
+    fireEvent.click(screen.getByRole("tab", { name: "更多" }));
     fireEvent.click(screen.getByRole("button", { name: "仅应用于本书" }));
     expect(screen.getByRole("button", { name: "仅应用于本书" })).toHaveAttribute("data-active", "true");
 
     vi.mocked(api.settings.updateAppearance).mockClear();
+    fireEvent.click(screen.getByRole("tab", { name: "常用" }));
     fireEvent.click(screen.getByRole("button", { name: "分页阅读" }));
+    fireEvent.click(screen.getByRole("tab", { name: "排版" }));
     fireEvent.click(screen.getByRole("button", { name: "双栏阅读" }));
 
     const scroller = await screen.findByTestId("reading-scroller");
@@ -496,4 +529,14 @@ describe("TXT reader", () => {
     expect(window.localStorage.getItem("aetherbound.reader.bookAppearance.book-1")).toContain("paginated");
     window.localStorage.clear();
   });
+});
+it.each([false, true])("requires confirmation before persisting an approximate TXT resume (%s)", async accepted => {
+  const api = createApi();
+  const view = render(<Harness api={api} book={{ ...details(restoredLocation), approximateResume: true }} />);
+  const scroller = await screen.findByTestId("reading-scroller");
+  fireEvent.scroll(scroller);
+  if (accepted) fireEvent.click(screen.getByRole("button", { name: "从这里续读" }));
+  view.unmount();
+  await waitFor(() => expect(api.reader.closeSession).toHaveBeenCalledWith("book-1", "session-1",
+    accepted ? expect.objectContaining({ format: "txt" }) : null));
 });

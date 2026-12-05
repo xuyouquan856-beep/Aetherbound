@@ -1,10 +1,13 @@
 import type { BookSummary, CollectionSummary } from "../../../../shared/contracts.js";
+import { seriesAuthorKey, splitSeriesByAuthor } from "../../../../shared/series-authors.js";
 
 export type SeriesSuggestion = {
   key: string;
   name: string;
   bookIds: string[];
   targetCollectionId: string | null;
+  ambiguousBookIds: string[];
+  author?: string;
 };
 
 type ParsedTitle = {
@@ -19,6 +22,7 @@ const EDITION_TAG = /文庫|文库|ノベル|books|出版社|レーベル|特典
 const CHINESE_DIGITS: Record<string, number> = {
   一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
 };
+const VolumeCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
 function cleanTitle(value: string): string {
   let title = value.normalize("NFKC").trim();
@@ -75,49 +79,85 @@ export function parseSeriesTitle(title: string): ParsedTitle {
   return { key: keyOf(cleaned), name: cleaned, volumeLabel: null, volumeIndex: null };
 }
 
-function sortVolumes(left: BookSummary, right: BookSummary): number {
-  const a = parseSeriesTitle(left.title).volumeIndex;
-  const b = parseSeriesTitle(right.title).volumeIndex;
-  if (a !== b) return (a ?? Number.MAX_SAFE_INTEGER) - (b ?? Number.MAX_SAFE_INTEGER);
-  return left.title.localeCompare(right.title);
+type SeriesBook = { book: BookSummary; parsed: ParsedTitle };
+
+function parseBook(book: BookSummary): SeriesBook {
+  return { book, parsed: parseSeriesTitle(book.title) };
+}
+
+function compareVolumes(left: SeriesBook, right: SeriesBook): number {
+  const a = left.parsed;
+  const b = right.parsed;
+  return VolumeCollator.compare(a.key, b.key) || a.key.localeCompare(b.key)
+    || (a.volumeIndex ?? Number.MAX_SAFE_INTEGER) - (b.volumeIndex ?? Number.MAX_SAFE_INTEGER)
+    || VolumeCollator.compare(left.book.title, right.book.title) || left.book.id.localeCompare(right.book.id);
+}
+
+export function sortBooksByVolume(books: readonly BookSummary[]): BookSummary[] {
+  return books.map(parseBook).sort(compareVolumes).map(entry => entry.book);
+}
+
+function matchesAuthor(members: readonly SeriesBook[], author: string, authorConflict = false): boolean {
+  const memberAuthors = new Set(members.map(({ book }) => seriesAuthorKey(book.author)).filter(Boolean));
+  if (memberAuthors.size === 0) return !authorConflict;
+  return memberAuthors.size === 1 && (!author || memberAuthors.has(author));
 }
 
 export function findSeriesSuggestions(
   books: readonly BookSummary[],
   collections: readonly CollectionSummary[],
 ): SeriesSuggestion[] {
-  const collectionByKey = new Map<string, string | null>();
+  const collectionsByKey = new Map<string, Array<{ id: string; members: SeriesBook[] }>>();
   for (const collection of collections) {
-    const keys = new Set([keyOf(collection.name)]);
-    for (const book of collection.previewBooks) {
-      const parsed = parseSeriesTitle(book.title);
-      if (parsed.volumeLabel !== null) keys.add(parsed.key);
-    }
+    const members = collection.previewBooks.map(parseBook);
+    const keys = new Set([keyOf(collection.name), ...members.filter(({ parsed }) => parsed.volumeLabel !== null)
+      .map(({ parsed }) => parsed.key)]);
     for (const key of keys) {
       if (!key) continue;
-      const prior = collectionByKey.get(key);
-      collectionByKey.set(key, prior === undefined || prior === collection.id ? collection.id : null);
+      const targets = collectionsByKey.get(key) ?? [];
+      targets.push({ id: collection.id, members: members.filter(({ parsed }) => parsed.key === key) });
+      collectionsByKey.set(key, targets);
     }
   }
-  const groups = new Map<string, Array<{ book: BookSummary; parsed: ParsedTitle }>>();
+  const groups = new Map<string, SeriesBook[]>();
   for (const book of books) {
-    const parsed = parseSeriesTitle(book.title);
+    const entry = parseBook(book);
+    const { parsed } = entry;
     if (parsed.key.length < 2) continue;
     const group = groups.get(parsed.key) ?? [];
-    group.push({ book, parsed });
+    group.push(entry);
     groups.set(parsed.key, group);
   }
   const suggestions: SeriesSuggestion[] = [];
   for (const [key, entries] of groups) {
-    const numbered = entries.find((item) => item.parsed.volumeLabel !== null);
-    const targetCollectionId = collectionByKey.get(key) ?? null;
-    if (!numbered || (entries.length < 2 && !targetCollectionId)) continue;
-    suggestions.push({
-      key,
-      name: numbered.parsed.name,
-      bookIds: entries.map((item) => item.book).sort(sortVolumes).map((book) => book.id),
-      targetCollectionId,
-    });
+    const authorGroups = splitSeriesByAuthor(entries, ({ book }) => book.author);
+    const authorConflict = authorGroups.length > 1;
+    for (const group of authorGroups) {
+      const numbered = group.find(({ parsed }) => parsed.volumeIndex !== null);
+      if (!numbered) continue;
+      const author = group.find(({ book }) => seriesAuthorKey(book.author))?.book.author;
+      const authorKey = seriesAuthorKey(author);
+      const targets = collectionsByKey.get(key)?.filter(({ members }) => matchesAuthor(members, authorKey, authorConflict));
+      const target = targets?.length === 1 ? targets[0] : undefined;
+      const volumeCounts = new Map<number, number>();
+      for (const { parsed } of group) {
+        const volume = parsed.volumeIndex;
+        if (volume !== null) volumeCounts.set(volume, (volumeCounts.get(volume) ?? 0) + 1);
+      }
+      if (volumeCounts.size < 2 && !target) continue;
+      const existingVolumes = new Set(target?.members.map(({ parsed }) => parsed.volumeIndex));
+      const ambiguousBookIds = group.filter(({ parsed }) => parsed.volumeIndex !== null
+        && (volumeCounts.get(parsed.volumeIndex)! > 1 || existingVolumes.has(parsed.volumeIndex)))
+        .map(({ book }) => book.id);
+      suggestions.push({
+        key: authorConflict ? `${key}:${authorKey}` : key,
+        name: numbered.parsed.name,
+        bookIds: group.sort(compareVolumes).map(({ book }) => book.id),
+        targetCollectionId: target?.id ?? null,
+        ambiguousBookIds,
+        ...(authorConflict && author ? { author } : {}),
+      });
+    }
   }
   return suggestions.sort((left, right) => {
     if (Boolean(left.targetCollectionId) !== Boolean(right.targetCollectionId)) {
@@ -133,14 +173,18 @@ export function suggestCollectionAdditions(
 ): string[] {
   const members = collection.books ?? collection.previewBooks ?? [];
   const memberIds = new Set(members.map((book) => book.id));
-  const keys = new Set([keyOf(collection.name), ...members.map((book) => parseSeriesTitle(book.title).key)]);
-  const numberedKeys = new Set(members
-    .map((book) => parseSeriesTitle(book.title))
-    .filter((title) => title.volumeLabel !== null)
-    .map((title) => title.key));
-  return libraryBooks.filter((book) => {
+  const seriesMembers = new Map<string, SeriesBook[]>([[keyOf(collection.name), []]]);
+  for (const entry of members.map(parseBook)) {
+    const group = seriesMembers.get(entry.parsed.key) ?? [];
+    group.push(entry);
+    seriesMembers.set(entry.parsed.key, group);
+  }
+  return libraryBooks.map(parseBook).filter(({ book, parsed }) => {
     if (memberIds.has(book.id)) return false;
-    const parsed = parseSeriesTitle(book.title);
-    return keys.has(parsed.key) && (parsed.volumeLabel !== null || numberedKeys.has(parsed.key));
-  }).sort(sortVolumes).map((book) => book.id);
+    const group = seriesMembers.get(parsed.key);
+    if (!group || !matchesAuthor(group, seriesAuthorKey(book.author))) return false;
+    return parsed.volumeIndex !== null
+      ? !group.some(({ parsed: member }) => member.volumeIndex === parsed.volumeIndex)
+      : group.some(({ parsed: member }) => member.volumeIndex !== null);
+  }).sort(compareVolumes).map(({ book }) => book.id);
 }

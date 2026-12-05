@@ -3,8 +3,9 @@ import { channels } from "../../src/shared/ipc.js";
 
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, payload: unknown) => Promise<unknown>>());
 const openExternal = vi.hoisted(() => vi.fn(async () => undefined));
+const getApplicationNameForProtocol = vi.hoisted(() => vi.fn(() => "Obsidian"));
 vi.mock("electron", () => ({
-  app: { isPackaged: true, getVersion: () => "0.4.1" },
+  app: { isPackaged: true, getVersion: () => "0.4.1", getApplicationNameForProtocol },
   BrowserWindow: { getAllWindows: () => [] },
   dialog: { showOpenDialog: vi.fn() },
   shell: { openExternal },
@@ -19,7 +20,11 @@ function trustedEvent() {
   return { senderFrame: frame, sender: { mainFrame: frame } };
 }
 
-beforeEach(() => handlers.clear());
+beforeEach(() => {
+  handlers.clear();
+  openExternal.mockClear();
+  getApplicationNameForProtocol.mockReset().mockReturnValue("Obsidian");
+});
 
 describe("reading records IPC", () => {
   it("opens quote source links only from the trusted app and only over HTTP(S)", async () => {
@@ -51,5 +56,21 @@ describe("reading records IPC", () => {
     await expect(handlers.get(channels.readerRecordsRemove)!({ ...event, senderFrame: { url: "https://evil.example" } },
       { id: "00000000-0000-4000-8000-000000000000" })).rejects.toThrow();
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("hands off the stored quote through the dedicated trusted Obsidian IPC", async () => {
+    const id = "179fb273-ee52-4faa-a488-135c931296c4";
+    const get = vi.fn(() => ({ kind: "quote", id, text: "stored excerpt", bookTitle: "Book", author: null, note: "" }));
+    registerIpc({ preparations: { subscribe: vi.fn() }, scan: createScanServicesStub(), records: { get } } as never);
+    const invoke = handlers.get(channels.readerRecordsSendToObsidian)!;
+    const request = { id, vault: "Books", file: "Inbox.md" };
+    await expect(invoke(trustedEvent(), { ...request, content: "unsaved content" })).rejects.toThrow();
+    expect(get).not.toHaveBeenCalled();
+    await invoke(trustedEvent(), request);
+    expect(get).toHaveBeenCalledWith(id);
+    expect(openExternal).toHaveBeenCalledWith(expect.stringMatching(/^obsidian:\/\/new\?.*append=true.*stored%20excerpt/));
+    getApplicationNameForProtocol.mockReturnValue("");
+    await expect(invoke(trustedEvent(), request)).rejects.toThrow("OBSIDIAN_UNAVAILABLE");
+    expect(openExternal).toHaveBeenCalledTimes(1);
   });
 });

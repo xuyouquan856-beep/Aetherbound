@@ -30,68 +30,78 @@ export function createTxtLocator(input: CreateInput): TxtReadingLocationV1 {
 
 export function restoreTxtLocator(chapterText: string, locator: TxtReadingLocationV1) {
   const points = [...chapterText];
+  const { exact, prefix, suffix } = locator.text;
   const offset = Math.min(locator.primary.characterOffset, points.length);
-  const exactLength = [...locator.text.exact].length;
-  if (locator.text.exact && points.slice(offset, offset + exactLength).join("") === locator.text.exact) {
+  const exactLength = [...exact].length;
+  if (exact && points.slice(offset, offset + exactLength).join("") === exact) {
     return { status: "exact" as const, characterOffset: offset };
   }
-  const source = points.join("");
-  const matches: number[] = [];
-  let fromCodeUnit = 0;
-  while (locator.text.exact) {
-    const found = source.indexOf(locator.text.exact, fromCodeUnit);
-    if (found < 0) break;
-    matches.push([...source.slice(0, found)].length);
-    fromCodeUnit = found + Math.max(1, locator.text.exact.length);
+  const target = locator.progression.resource * points.length;
+  let codeUnit = 0;
+  let characterOffset = 0;
+  let best: { offset: number; distance: number; contextual: boolean } | undefined;
+  // Matches arrive in document order, so each code point is counted at most once.
+  for (let hit = exact ? chapterText.indexOf(exact) : -1; hit >= 0; hit = chapterText.indexOf(exact, hit + exact.length)) {
+    while (codeUnit < hit) codeUnit += points[characterOffset++].length;
+    if (codeUnit !== hit) continue;
+    const contextual = chapterText.endsWith(prefix, hit) && chapterText.startsWith(suffix, hit + exact.length);
+    if (!contextual && exactLength < 4) continue;
+    const distance = Math.abs(characterOffset - target);
+    if (!best || (contextual && !best.contextual) || (contextual === best.contextual && distance < best.distance)) {
+      best = { offset: characterOffset, distance, contextual };
+    }
   }
-  if (matches.length) {
-    const contextual = matches.filter((candidate) => {
-      const prefix = points.slice(Math.max(0, candidate - [...locator.text.prefix].length), candidate).join("");
-      const suffix = points.slice(candidate + exactLength, candidate + exactLength + [...locator.text.suffix].length).join("");
-      return (!locator.text.prefix || prefix === locator.text.prefix) && (!locator.text.suffix || suffix === locator.text.suffix);
-    });
-    const usable = contextual.length ? contextual : exactLength >= 4 ? matches : [];
-    if (!usable.length) return { status: "progression" as const, characterOffset: Math.round(locator.progression.resource * points.length) };
-    const target = locator.progression.resource * points.length;
-    const closest = usable.sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0];
-    return { status: "quote" as const, characterOffset: closest };
-  }
-  return { status: "progression" as const, characterOffset: Math.round(locator.progression.resource * points.length) };
+  return best
+    ? { status: "quote" as const, characterOffset: best.offset }
+    : { status: "progression" as const, characterOffset: Math.round(target) };
 }
 
 type ChapterText = { chapter: ChapterSummary; text: string };
 
-export function reanchorTxtLocation(chapters: ChapterText[], locator: TxtReadingLocationV1, sourceRevision: string): TxtReadingLocationV1 {
+export function resolveTxtRevision(chapters: ChapterText[], locator: TxtReadingLocationV1, sourceRevision: string) {
   if (!chapters.length) throw new Error("Cannot reanchor a TXT location without chapters.");
-  const totalTarget = locator.progression.total ?? 0;
-  const quoteMatches = chapters.flatMap((item) => {
-    if (!locator.text.exact || !item.text.includes(locator.text.exact)) return [];
-    const restored = restoreTxtLocator(item.text, locator);
-    if (restored.status === "progression") return [];
-    const length = Math.max(1, [...item.text].length);
-    const total = (item.chapter.index + restored.characterOffset / length) / chapters.length;
-    return [{ ...item, characterOffset: restored.characterOffset, distance: Math.abs(total - totalTarget) }];
-  });
-  const match = quoteMatches.sort((left, right) => left.distance - right.distance)[0];
-  if (match) {
-    const resource = match.characterOffset / Math.max(1, [...match.text].length);
-    return createTxtLocator({
-      sourceRevision,
-      chapter: match.chapter,
-      chapterText: match.text,
-      characterOffset: match.characterOffset,
-      totalProgression: (match.chapter.index + resource) / chapters.length,
-    });
+  const length = chapters.at(-1)!.chapter.endOffset;
+  const target = Math.round((locator.progression.total ?? 0) * length);
+  const fallback = chapters.find(item => item.chapter.endOffset > target) ?? chapters.at(-1)!;
+  let selected = fallback;
+  let offset = Math.max(0, Math.min(fallback.text.length, target - fallback.chapter.startOffset));
+  let bestScore = -1;
+  let ties = 0;
+  const { exact, prefix, suffix } = locator.text;
+  for (const item of chapters) {
+    if (!exact) break;
+    for (let hit = item.text.indexOf(exact); hit >= 0; hit = item.text.indexOf(exact, hit + 1)) {
+      let before = 0;
+      let after = 0;
+      while (before < prefix.length && prefix[prefix.length - 1 - before] === item.text[hit - 1 - before]) before++;
+      while (after < suffix.length && suffix[after] === item.text[hit + exact.length + after]) after++;
+      const score = before + after;
+      if (score < bestScore) continue;
+      if (score > bestScore) ties = 0;
+      ties++;
+      if (ties === 1 || Math.abs(item.chapter.startOffset + hit - target) < Math.abs(selected.chapter.startOffset + offset - target)) {
+        selected = item;
+        offset = hit;
+      }
+      bestScore = score;
+    }
   }
+  const points = [...selected.text];
+  const characterOffset = [...selected.text.slice(0, offset)].length;
+  return {
+    approximate: ties !== 1 || (bestScore === 0 && [...exact].length < 4),
+    location: createTxtLocator({
+      chapter: selected.chapter, chapterText: selected.text, sourceRevision, points, characterOffset,
+      totalProgression: txtBookProgress(selected.chapter, characterOffset / Math.max(1, points.length), length),
+    }),
+  };
+}
 
-  const targetIndex = Math.min(chapters.length - 1, Math.max(0, Math.floor(totalTarget * chapters.length)));
-  const fallback = chapters[targetIndex];
-  const characterOffset = Math.round(locator.progression.resource * [...fallback.text].length);
-  return createTxtLocator({
-    sourceRevision,
-    chapter: fallback.chapter,
-    chapterText: fallback.text,
-    characterOffset,
-    totalProgression: (fallback.chapter.index + locator.progression.resource) / chapters.length,
-  });
+export function reanchorTxtLocation(chapters: ChapterText[], locator: TxtReadingLocationV1, revision: string) {
+  return resolveTxtRevision(chapters, locator, revision).location;
+}
+
+// Chapter boundaries use UTF-16 offsets. Within a chapter, locators use Unicode code points.
+export function txtBookProgress(chapter: ChapterSummary, fraction: number, totalCharacters: number) {
+  return Math.min(1, (chapter.startOffset + fraction * (chapter.endOffset - chapter.startOffset)) / Math.max(1, totalCharacters));
 }

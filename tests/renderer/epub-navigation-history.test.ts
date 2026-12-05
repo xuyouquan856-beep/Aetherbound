@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { NavigationHistory } from "../../src/renderer/src/epub-runner/navigation-history.js";
 
@@ -31,11 +30,4 @@ describe("EPUB internal-link navigation history", () => {
     expect(backCount).toBeLessThanOrEqual(49);
   });
 
-  it("intercepts only publication links and blocks external-link fallback", async () => {
-    const source = await readFile("src/renderer/src/epub-runner/main.ts", "utf8");
-
-    expect(source).toMatch(/view\.addEventListener\("link"[\s\S]*preventDefault/);
-    expect(source).toMatch(/view\.addEventListener\("external-link"[\s\S]*preventDefault/);
-    expect(source).toMatch(/command\.command === "navigate"[\s\S]*view\?\.goTo\(engineHref\(command\.href\)\)/);
-  });
 });

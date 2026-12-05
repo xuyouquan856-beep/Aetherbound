@@ -1,4 +1,4 @@
-import { Books, FolderSimple, GearSix, House, MagnifyingGlass, Stack } from "@phosphor-icons/react";
+import { Books, FolderSimple, GearSix, House, MagnifyingGlass, Scan, Stack } from "@phosphor-icons/react";
 import { ButterflyMark } from "./ButterflyMark.js";
 import type { AppPage } from "./AppShell.js";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -32,7 +32,7 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
         <span className="app-sidebar__brand-copy"><span className="app-sidebar__brand-title">Aetherbound</span><small>故事，自此展开</small></span>
       </div>
 
-      <nav className="app-sidebar__nav" ref={nav} data-indicator={Boolean(indicator)}>
+      <nav className="app-sidebar__nav" ref={nav} aria-label="书库导航" data-indicator={Boolean(indicator)}>
         <span className="sidebar-selection" aria-hidden="true" style={{ opacity: indicator ? 1 : 0, height: indicator?.height ?? 52, transform: `translateY(${indicator?.top ?? 0}px)` }} />
         <div className="app-sidebar__nav-caption"><span>我的空间</span><small>01—02</small></div>
         <button
@@ -91,12 +91,19 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
           onClick={() => onNavigate("scan")}
           aria-current={page === "scan" ? "page" : undefined}
         >
-          <MagnifyingGlass size={20} weight={page === "scan" ? "fill" : "regular"} />
+          <Scan size={20} weight={page === "scan" ? "bold" : "regular"} aria-hidden="true" />
           <span>扫描书库</span>
         </button>
 
+        <button className={`app-sidebar__item ${page === "search" ? "app-sidebar__item--active" : ""}`} type="button"
+          title="全库搜索" aria-label="全库搜索" aria-current={page === "search" ? "page" : undefined} onClick={() => onNavigate("search")}>
+          <MagnifyingGlass size={20} weight={page === "search" ? "bold" : "regular"} aria-hidden="true" /><span>全库搜索</span>
+        </button>
       </nav>
-      <div className="app-sidebar__poem" aria-hidden="true">Between<br /><em>the pages,</em><br />another world.<ButterflyMark /></div>
+      <div className="app-sidebar__poem" aria-hidden="true">
+        <span className="app-sidebar__poem-copy">Between<br /><em>the pages,</em><br />another world.</span>
+        <span className="app-sidebar__poem-mark"><ButterflyMark /></span>
+      </div>
       <button
         className={`app-sidebar__settings ${page === "settings" ? "app-sidebar__item--active" : ""}`}
         type="button"

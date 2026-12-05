@@ -30,13 +30,14 @@ const sample = [
   book("b", "星海 10", {
     author: "北辰",
     format: "txt",
-    progress: 0.5,
+    progress: 0.995,
     addedAt: "2026-07-29T01:00:00.000Z",
     lastReadAt: "2026-07-30T08:00:00.000Z",
   }),
   book("c", "星海 2", {
     author: "安然",
-    progress: 0.995,
+    progress: 1,
+    finished: true,
     addedAt: "2026-07-29T01:00:00.000Z",
     lastReadAt: "2026-07-30T10:00:00.000Z",
   }),

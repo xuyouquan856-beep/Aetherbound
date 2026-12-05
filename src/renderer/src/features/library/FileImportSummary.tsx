@@ -1,39 +1,29 @@
-import { CheckCircle, Info, X } from "@phosphor-icons/react";
 import type { LibraryImportBatchResult, LibraryImportProgress } from "../../../../shared/contracts.js";
-import { sanitizePublicReaderText } from "../../errors/public-error.js";
-import { countFolderImportItems } from "./FolderImportSummary.js";
+import { ImportFailureDetails, ImportNotice, ImportProgressNotice, summarizeImportItems } from "./ImportNotice.js";
 
 type Props = {
   active: boolean;
   progress: LibraryImportProgress | null;
   result: LibraryImportBatchResult | null;
   onDismiss(): void;
+  onChooseEncoding?(): void;
 };
 
-export function FileImportSummary({ active, progress, result, onDismiss }: Props) {
-  if (active) return (
-    <aside className="folder-import-summary" role="status" aria-label="书籍文件导入进度">
-      <Info size={20} weight="duotone" aria-hidden="true" />
-      <div>
-        <strong>{progress ? `正在导入 ${progress.processed} / ${progress.total}` : "正在准备书籍文件"}</strong>
-        {progress?.fileName && <span>{sanitizePublicReaderText(progress.fileName)}</span>}
-      </div>
-    </aside>
-  );
+export function FileImportSummary({ active, progress, result, onDismiss, onChooseEncoding }: Props) {
+  if (active) return <ImportProgressNotice label="书籍文件导入进度" waiting="正在准备书籍文件" progress={progress} />;
   if (!result || result.status === "cancelled") return null;
-  const counts = countFolderImportItems(result.items);
-  const failures = result.items.filter((item) => item.status === "failed" || item.status === "unsupported");
+
+  const { imported, duplicate, preparing, failures } = summarizeImportItems(result.items);
+  const canChooseEncoding = onChooseEncoding && failures.some(item => item.errorCode === "TXT_ENCODING_UNCERTAIN");
   return (
-    <aside className="folder-import-summary" role="status" aria-label="书籍文件导入结果">
-      <CheckCircle size={20} weight="duotone" aria-hidden="true" />
-      <div>
-        <strong>书籍文件导入完成</strong>
-        <span>新加入 {counts.imported} · 已有 {counts.duplicate} · 失败 {counts.failed}</span>
-        {failures.length > 0 && <ul>{failures.slice(0, 5).map((item, index) => (
-          <li key={`${item.fileName}:${index}`}>{sanitizePublicReaderText(item.fileName)} · {item.errorCode}</li>
-        ))}</ul>}
-      </div>
-      <button className="icon-button" type="button" aria-label="关闭导入结果" onClick={onDismiss}><X size={18} /></button>
-    </aside>
+    <ImportNotice label="书籍文件导入结果" title="书籍文件导入完成" tone={failures.length ? "warning" : "success"}
+      onDismiss={onDismiss} actions={failures.length > 0 && <>
+        {canChooseEncoding && <button type="button" className="text-action import-notice__action"
+          onClick={onChooseEncoding}>选择 TXT 编码</button>}
+        <ImportFailureDetails failures={failures} />
+      </>}>
+      <span>新加入 {imported} · 已有 {duplicate} · 失败 {failures.length}</span>
+      {preparing > 0 && <span>{preparing} 本 EPUB 已提交准备，最新状态可在书架查看。</span>}
+    </ImportNotice>
   );
 }

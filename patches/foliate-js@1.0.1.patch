@@ -1,0 +1,122 @@
+diff --git a/epub.js b/epub.js
+index d2b2eb3e8c0ee4606842326f6ae11e853ccf6802..1a2e1cf30b74f4a907804793e81cdb346f2e0474 100644
+--- a/epub.js
++++ b/epub.js
+@@ -92,17 +92,23 @@ const childGetter = (doc, ns) => {
+     }
+ }
+ 
++// Use canonical URI paths internally. Only the loader converts them back to
++// literal archive entry names, so a percent sign is never decoded twice.
++const decodePart = part => {
++    try { return decodeURIComponent(part) }
++    catch { return part }
++}
++const encodeZipPath = path => path.split('/').map(encodeURIComponent).join('/')
++const decodeZipPath = path => path.split('/').map(decodePart).join('/')
++const canonicalPath = path => encodeZipPath(decodeZipPath(path))
++
+ const resolveURL = (url, relativeTo) => {
+     try {
+-        // replace %2c in the url with a comma, this might be introduced by calibre
+-        url = url.replace(/%2c/, ',')
+-        if (relativeTo.includes(':') && !relativeTo.startsWith('OEBPS')) return new URL(url, relativeTo)
+-        // the base needs to be a valid URL, so set a base URL and then remove it
+-        const root = 'https://invalid.invalid/'
+-        const obj = new URL(url, root + relativeTo)
+-        obj.search = ''
+-        return decodeURI(obj.href.replace(root, ''))
+-    } catch(e) {
++        const root = new URL('https://invalid.invalid/')
++        const result = new URL(url, new URL(relativeTo, root))
++        if (result.origin !== root.origin) return result.href
++        return canonicalPath(result.pathname.slice(1)) + result.hash
++    } catch (e) {
+         console.warn(e)
+         return url
+     }
+@@ -315,7 +321,7 @@ const getMetadata = opf => {
+ 
+ const parseNav = (doc, resolve = f => f) => {
+     const { $, $$, $$$ } = childGetter(doc, NS.XHTML)
+-    const resolveHref = href => href ? decodeURI(resolve(href)) : null
++    const resolveHref = href => href ? resolve(href) : null
+     const parseLI = getType => $li => {
+         const $a = $($li, 'a') ?? $($li, 'span')
+         const $ol = $($li, 'ol')
+@@ -346,7 +352,7 @@ const parseNav = (doc, resolve = f => f) => {
+ 
+ const parseNCX = (doc, resolve = f => f) => {
+     const { $, $$ } = childGetter(doc, NS.NCX)
+-    const resolveHref = href => href ? decodeURI(resolve(href)) : null
++    const resolveHref = href => href ? resolve(href) : null
+     const parseItem = el => {
+         const $label = $(el, 'navLabel')
+         const $content = $(el, 'content')
+@@ -623,7 +629,7 @@ class Encryption {
+                 const key = await algo.key(opf)
+                 this.#decoders.set(algorithm, blob => algo.decode(key, blob))
+             }
+-            this.#uris.set(uri, algorithm)
++            if (uri) this.#uris.set(resolveURL(uri, ""), algorithm)
+         }
+     }
+     getDecoder(uri) {
+@@ -784,10 +790,11 @@ class Loader {
+     }
+     async loadHref(href, base, parents = []) {
+         if (isExternal(href)) return href
+-        const path = resolveURL(href, base)
++        const [path, fragment] = resolveURL(href, base).split('#', 2)
+         const item = this.manifest.find(item => item.href === path)
+         if (!item) return href
+-        return this.loadItem(item, parents.concat(base))
++        const url = await this.loadItem(item, parents.concat(base))
++        return url && fragment ? url + '#' + fragment : url
+     }
+     async loadReplaced(item, parents = []) {
+         const { href, mediaType } = item
+@@ -929,9 +936,9 @@ export class EPUB {
+     #loader
+     #encryption
+     constructor({ loadText, loadBlob, getSize, sha1 }) {
+-        this.loadText = loadText
+-        this.loadBlob = loadBlob
+-        this.getSize = getSize
++        this.loadText = uri => loadText(decodeZipPath(uri))
++        this.loadBlob = uri => loadBlob(decodeZipPath(uri))
++        this.getSize = uri => getSize(decodeZipPath(uri))
+         this.#encryption = new Encryption(deobfuscators(sha1))
+     }
+     async #loadXML(uri) {
+@@ -953,7 +960,7 @@ ${doc.querySelector('parsererror').innerText}`)
+             .filter(file => file.mediaType === 'application/oebps-package+xml')
+ 
+         if (!opfs.length) throw new Error('No package document defined in container')
+-        const opfPath = opfs[0].fullPath
++        const opfPath = encodeZipPath(opfs[0].fullPath)
+         const opf = await this.#loadXML(opfPath)
+         if (!opf) throw new Error('Failed to load package document')
+ 
+@@ -1042,18 +1049,17 @@ ${doc.querySelector('parsererror').innerText}`)
+     }
+     resolveHref(href) {
+         const [path, hash] = href.split('#')
+-        const item = this.resources.getItemByHref(decodeURI(path))
++        const item = this.resources.getItemByHref(canonicalPath(path))
+         if (!item) return null
+         const index = this.resources.spine.findIndex(({ idref }) => idref === item.id)
+-        const anchor = hash ? doc => getHTMLFragment(doc, hash) : () => 0
++        const anchor = hash ? doc => getHTMLFragment(doc, decodePart(hash)) : () => 0
+         return { index, anchor }
+     }
+     splitTOCHref(href) {
+         return href?.split('#') ?? []
+     }
+     getTOCFragment(doc, id) {
+-        return doc.getElementById(id)
+-            ?? doc.querySelector(`[name="${CSS.escape(id)}"]`)
++        return getHTMLFragment(doc, decodePart(id))
+     }
+     isExternal(uri) {
+         return isExternal(uri)

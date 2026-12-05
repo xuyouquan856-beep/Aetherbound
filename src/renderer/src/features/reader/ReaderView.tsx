@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReaderErrorCode } from "../../../../shared/errors.js";
 import type { CSSProperties } from "react";
 import type {
   BookDetails,
@@ -16,6 +17,8 @@ import type {
   TxtReadingLocationV1,
 } from "../../../../shared/contracts.js";
 import { isTxtBookDetails } from "../../../../shared/contracts.js";
+import { readerCanvasColor, readerDimmingOpacity } from "../../../../shared/window-title-bar.js";
+import { createTxtLocator } from "../../../../formats/txt/locator.js";
 import { InlineNotice } from "../../components/InlineNotice.js";
 import { describeReaderError, type ReaderNoticeModel } from "../../errors/public-error.js";
 import { EpubRendition, type EpubRenditionHandle } from "../../renditions/EpubRendition.js";
@@ -28,8 +31,12 @@ import { isReaderEditingTarget } from "./reader-shortcuts.js";
 import { ReaderHintLayer } from "./ReaderHintLayer.js";
 import { useReaderShortcuts } from "./useReaderShortcuts.js";
 import { useReaderPreferences } from "./useReaderPreferences.js";
+import { useReaderTitleBar } from "./useReaderTitleBar.js";
 
 import { useReaderWorkspace } from "./useReaderWorkspace.js";
+import { useReadingTime } from "./useReadingTime.js";
+import { useAutoScroll } from "./useAutoScroll.js";
+import { ReaderSidebar } from "./ReaderSidebar.js";
 import { ReaderTools } from "./ReaderTools.js";
 import { searchTxtBook } from "./reader-book-search.js";
 
@@ -41,7 +48,9 @@ type Props = {
   onAppearanceChange(next: ReadingAppearance): void;
   onShortcutsChange(next: ReaderShortcutProfileV1): void;
   active?: boolean;
+  titleBarVisible?: boolean;
   onReady?(): void;
+  onOpenError?(error: ReaderNoticeModel): void;
   onOpenPhase?(phase: "rendition-mounted" | EpubRunnerPhase): void;
   onSuspend?(): void;
   onBack(): void;
@@ -52,19 +61,20 @@ type Props = {
 };
 
 export function ReaderView(props: Props) {
+  const runtime = useReadingTime(props.api, props.details.book.id, props.details.sessionId, props.active !== false);
   const onOpenPhaseRef = useRef<Props["onOpenPhase"]>(props.onOpenPhase);
   onOpenPhaseRef.current = props.onOpenPhase;
   useEffect(() => {
     onOpenPhaseRef.current?.("rendition-mounted");
   }, []);
   return isTxtBookDetails(props.details)
-    ? <TxtReaderView {...props} details={props.details} />
-    : <EpubReaderView {...props} details={props.details} />;
+    ? <TxtReaderView {...props} details={props.details} runtime={runtime} />
+    : <EpubReaderView {...props} details={props.details} runtime={runtime} />;
 }
 
 function brightnessStyle(appearance: ReadingAppearance): CSSProperties {
   return {
-    "--reader-dim": String((100 - appearance.brightness) / 100),
+    "--reader-dim": String(readerDimmingOpacity(appearance.brightness)),
   } as CSSProperties;
 }
 
@@ -76,6 +86,7 @@ function nextBrightness(appearance: ReadingAppearance, direction: 1 | -1): Readi
 }
 
 function TxtReaderView({
+  runtime,
   api,
   details,
   appearance,
@@ -83,6 +94,7 @@ function TxtReaderView({
   onAppearanceChange,
   onShortcutsChange,
   active = true,
+  titleBarVisible = false,
   onReady,
   onSuspend,
   onBack,
@@ -90,9 +102,16 @@ function TxtReaderView({
   onLocationConsumed,
   initialSearchTarget,
   onSearchTargetConsumed,
-}: Omit<Props, "details"> & { details: TxtBookDetails }) {
+}: Omit<Props, "details"> & { details: TxtBookDetails; runtime: ReturnType<typeof useReadingTime> }) {
   const rendition = useRef<TxtRenditionHandle>(null);
-  const requestedLocation = initialLocation?.format === "txt" && initialLocation.sourceRevision === details.sourceRevision ? initialLocation : details.savedLocation;
+  const seekSequence = useRef(0);
+  const requestedLocation = initialLocation?.format === "txt"
+    && initialLocation.sourceRevision === details.sourceRevision
+    && details.chapters.some(chapter => chapter.id === initialLocation.primary.chapterId)
+    ? initialLocation
+    : details.savedLocation;
+  const [confirmResume, setConfirmResume] = useState(!!details.approximateResume);
+  const candidate = useRef(requestedLocation);
   const [targetLocation, setTargetLocation] = useState<TxtReadingLocationV1 | null>(requestedLocation);
   const searchChapterId = initialSearchTarget ? details.chapters[initialSearchTarget.unitIndex]?.id : undefined;
   const initialId = searchChapterId
@@ -108,9 +127,12 @@ function TxtReaderView({
   const { queue, visibleAppearance, layoutAppearance, hasBookOverride, setBookOverrideEnabled, updateAppearance, leaveReader, updateShortcuts, settingsError } = useReaderPreferences({
     api, bookId: details.book.id, sessionId: details.sessionId, appearance, onAppearanceChange, onShortcutsChange, onSuspend, onBack,
   });
+  useReaderTitleBar(api, titleBarVisible, { format: "txt", theme: visibleAppearance.theme, brightness: visibleAppearance.brightness });
   const tools = useReaderWorkspace({ api, book: details.book, sourceRevision: details.sourceRevision, active,
+    hasLocation: location => location.format === "txt" && details.chapters.some(chapter => chapter.id === location.primary.chapterId),
     navigate: location => {
       if (location.format !== "txt") return;
+      seekSequence.current++;
       setTargetLocation(location);
       if (location.primary.chapterId === chapterId) rendition.current?.navigateLocation(location);
       else { setInitialEdge("start"); setChapterId(location.primary.chapterId); }
@@ -119,7 +141,11 @@ function TxtReaderView({
     setMarks: marks => rendition.current?.setMarks(marks),
     search: (query, isCurrent) => searchTxtBook(details.book.id, details.chapters, api.reader.getChapter, query, isCurrent),
   });
-  const { panel: openPanel, setPanel: setOpenPanel } = tools;
+  const { panel: openPanel, setPanel: setOpenPanel, appearanceOpen, setAppearanceOpen } = tools;
+  const autoScroll = useAutoScroll(active && !openPanel && !appearanceOpen && !tools.selection && progress !== 1
+    && (layoutAppearance.txtFlow ?? "scrolled") === "scrolled",
+    pixels => rendition.current?.scrollPixels(pixels),
+    openPanel || appearanceOpen ? "请先收起侧栏" : tools.selection ? "请先取消选文" : (layoutAppearance.txtFlow ?? "scrolled") !== "scrolled" ? "请先切换为滚动阅读" : progress === 1 ? "已到书末" : "");
   useEffect(() => {
     if (!initialLocation) return;
     tools.jump(initialLocation);
@@ -150,8 +176,10 @@ function TxtReaderView({
   }, [api, chapterId, details.book.id]);
 
   const moveAcrossBoundary = useCallback((direction: -1 | 1) => {
+    seekSequence.current++;
     const next = details.chapters[chapterIndex + direction];
     if (next) {
+      setTargetLocation(null);
       setInitialEdge(direction > 0 ? "start" : "end");
       setChapterId(next.id);
     }
@@ -159,22 +187,23 @@ function TxtReaderView({
 
   const handleEscape = useCallback(() => {
     if (tools.selection) tools.clearSelection();
-    else if (openPanel) setOpenPanel(null);
+    else if (tools.appearanceVisible) setAppearanceOpen(false);
+    else if (tools.navigationVisible) setOpenPanel(null);
     else if (tools.toolbarOpen) tools.setToolbarOpen(false);
-    else void leaveReader();
-  }, [leaveReader, openPanel, tools.selection, tools.clearSelection, tools.toolbarOpen, tools.setToolbarOpen, setOpenPanel]);
+    else tools.requestLeave(()=>void leaveReader());
+  }, [leaveReader, tools.appearanceVisible, tools.navigationVisible, appearanceOpen, setAppearanceOpen, openPanel, tools.selection, tools.clearSelection, tools.toolbarOpen, tools.setToolbarOpen, setOpenPanel]);
 
   const handleCommand = useCallback((command: ReaderCommandId) => {
     if (command === "reader.page.previous") rendition.current?.previousPage();
     if (command === "reader.page.next") rendition.current?.nextPage();
     if (command === "reader.panel.toc.toggle") {
-      setOpenPanel((current) => current === "toc" ? null : "toc");
+      setOpenPanel((current) => current === "toc" && tools.navigationVisible ? null : "toc");
     }
     if (command === "reader.panel.appearance.toggle") {
-      setOpenPanel((current) => current === "appearance" ? null : "appearance");
+      setAppearanceOpen(current => !current || !tools.appearanceVisible);
     }
     if (command === "reader.panel.search.toggle") {
-      setOpenPanel((current) => current === "search" ? null : "search");
+      setOpenPanel((current) => current === "search" && tools.navigationVisible ? null : "search");
     }
     if (command === "reader.brightness.increase") {
       updateAppearance(nextBrightness(visibleAppearance, 1));
@@ -182,18 +211,18 @@ function TxtReaderView({
     if (command === "reader.brightness.decrease") {
       updateAppearance(nextBrightness(visibleAppearance, -1));
     }
-  }, [setOpenPanel, updateAppearance, visibleAppearance]);
+  }, [setOpenPanel, setAppearanceOpen, updateAppearance, visibleAppearance, tools.navigationVisible, tools.appearanceVisible]);
 
   useReaderShortcuts({
     profile: shortcuts,
-    panelOpen: openPanel !== null,
+    panelOpen: openPanel !== null || appearanceOpen,
     enabled: active && !tools.selection,
     onCommand: handleCommand,
   });
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!active || event.code !== "Escape" || isReaderEditingTarget(event.target)) return;
+      if (!active || event.isComposing || event.code !== "Escape" || isReaderEditingTarget(event.target)) return;
       event.preventDefault();
       handleEscape();
     };
@@ -204,26 +233,35 @@ function TxtReaderView({
   const handleLocation = useCallback((location: TxtReadingLocationV1) => {
     setProgress(location.progression.total);
     tools.onLocation(location);
-    queue(location);
-  }, [queue, tools.onLocation]);
+    candidate.current = location;
+    if (!confirmResume) queue(location);
+  }, [confirmResume, queue, tools.onLocation]);
 
   const chapterTitle = content?.chapter.title ?? "正在载入";
   const nextChapterTitle = chapterIndex >= 0 ? (details.chapters[chapterIndex + 1]?.title ?? null) : null;
-  const previousPage = () => rendition.current?.previousPage();
-  const nextPage = () => rendition.current?.nextPage();
+  const previousPage = () => { seekSequence.current++; rendition.current?.previousPage(); };
+  const nextPage = () => { seekSequence.current++; rendition.current?.nextPage(); };
   const handleSeekProgression = useCallback((ratio: number) => {
-    if (!details.chapters.length) return;
-    const index = Math.min(details.chapters.length - 1, Math.max(0, Math.floor(ratio * details.chapters.length)));
-    const target = details.chapters[index];
-    if (target) {
-      setInitialEdge("start");
-      setTargetLocation(null);
-      setChapterId(target.id);
-    }
-  }, [details.chapters]);
+    const position = ratio * (details.chapters.at(-1)?.endOffset ?? 0);
+    const target = details.chapters.find(chapter => position < chapter.endOffset) ?? details.chapters.at(-1);
+    if (!target) return;
+    const token = ++seekSequence.current;
+    const seek = (chapterContent: ChapterContent) => {
+      if (seekSequence.current !== token || chapterContent.sourceRevision !== details.sourceRevision) return;
+      const points = [...chapterContent.text];
+      const characterOffset = Math.round(((position - target.startOffset) / Math.max(1, target.endOffset - target.startOffset)) * points.length);
+      tools.jump(createTxtLocator({
+        sourceRevision: chapterContent.sourceRevision, chapter: target, chapterText: chapterContent.text,
+        characterOffset, points, totalProgression: ratio,
+      }));
+    };
+    if (content?.chapter.id === target.id) seek(content);
+    else void api.reader.getChapter(details.book.id, target.id).then(seek).catch(() => undefined);
+  }, [api, content, details.book.id, details.chapters, details.sourceRevision, tools.jump]);
 
   return (
-    <main className="reader-shell" data-theme={visibleAppearance.theme} data-panel-open={openPanel ?? "none"}>
+    <main className="reader-shell" data-theme={visibleAppearance.theme} data-panel-open={openPanel ?? (appearanceOpen ? "appearance" : "none")} data-navigation-open={openPanel !== null} data-appearance-open={tools.appearanceVisible} data-tools-open={tools.toolbarOpen || openPanel !== null || appearanceOpen}
+      style={{ backgroundColor: readerCanvasColor("txt", visibleAppearance.theme) }}>
       <section className="reader-stage">
         {error
           ? <div className="reader-message" role="alert">{error}</div>
@@ -256,31 +294,42 @@ function TxtReaderView({
         style={brightnessStyle(visibleAppearance)}
       />
       <ReaderHintLayer
+        readingSeconds={visibleAppearance.showReadingStatus !== false && api.extras ? runtime.seconds : undefined}
+        remainingMinutes={visibleAppearance.showReadingStatus !== false && runtime.characters && progress !== undefined
+          ? Math.ceil(runtime.characters * (1 - progress) / (visibleAppearance.readingSpeed ?? 400)) : undefined}
         chapter={chapterTitle}
         progression={progress}
-        blocked={!active || openPanel !== null || !!tools.selection}
+        blocked={!active || !!tools.selection}
         onPrevious={previousPage}
         onNext={nextPage}
         onSeekProgression={handleSeekProgression}
       />
-      <ReaderTools tools={tools} title={details.book.title} author={details.book.author} chapter={chapterTitle} onBack={() => void leaveReader()} saveError={settingsError} />
+      {confirmResume && <div className="reader-tools-feedback" role="status">原书内容已变更。核对位置后可继续保存进度。<button type="button" onClick={() => {
+        setConfirmResume(false);
+        if (candidate.current) queue(candidate.current);
+      }}>从这里续读</button></div>}
+      <ReaderTools autoScroll={autoScroll} extras={api.extras} tools={tools} title={details.book.title} author={details.book.author} chapter={chapterTitle} onBack={() => tools.requestLeave(()=>void leaveReader())} saveError={settingsError} />
+      <ReaderSidebar tools={tools} title={details.book.title} epub={false}>
       <ChapterSidebar
         chapters={details.chapters}
         activeId={chapterId}
         open={openPanel === "toc"}
         onSelect={(id) => {
+          if (id !== chapterId) tools.rememberLocation();
+          seekSequence.current++;
           setInitialEdge("start");
           setTargetLocation(null);
           setChapterId(id);
-          setOpenPanel(null);
         }}
         onClose={() => setOpenPanel(null)}
       />
+      </ReaderSidebar>
       <AppearancePanel
+        extras={api.extras}
         appearance={visibleAppearance}
-        open={openPanel === "appearance"}
+        open={tools.appearanceVisible}
         onChange={updateAppearance}
-        onClose={() => setOpenPanel(null)}
+        onClose={() => setAppearanceOpen(false)}
         hasBookOverride={hasBookOverride}
         onBookOverrideChange={setBookOverrideEnabled}
         shortcuts={shortcuts}
@@ -311,6 +360,7 @@ function flattenToc(
 }
 
 function EpubReaderView({
+  runtime,
   api,
   details,
   appearance,
@@ -318,7 +368,9 @@ function EpubReaderView({
   onAppearanceChange,
   onShortcutsChange,
   active = true,
+  titleBarVisible = false,
   onReady,
+  onOpenError,
   onOpenPhase,
   onSuspend,
   onBack,
@@ -326,7 +378,7 @@ function EpubReaderView({
   onLocationConsumed,
   initialSearchTarget,
   onSearchTargetConsumed,
-}: Omit<Props, "details"> & { details: EpubBookDetails }) {
+}: Omit<Props, "details"> & { details: EpubBookDetails; runtime: ReturnType<typeof useReadingTime> }) {
   const rendition = useRef<EpubRenditionHandle>(null);
   const chapters = useMemo(() => flattenToc(details.publication.toc), [details.publication.toc]);
   const [activeHref, setActiveHref] = useState(
@@ -339,13 +391,18 @@ function EpubReaderView({
   const { queue, visibleAppearance, layoutAppearance, hasBookOverride, setBookOverrideEnabled, updateAppearance, leaveReader, updateShortcuts, settingsError } = useReaderPreferences({
     api, bookId: details.book.id, sessionId: details.sessionId, appearance, onAppearanceChange, onShortcutsChange, onSuspend, onBack,
   });
+  useReaderTitleBar(api, titleBarVisible, { format: "epub", theme: layoutAppearance.theme, brightness: visibleAppearance.brightness });
   const tools = useReaderWorkspace({ api, book: details.book, sourceRevision: details.sourceRevision, active,
     navigate: location => rendition.current?.navigateLocation(location),
     clearSelection: () => rendition.current?.clearSelection(),
     setMarks: marks => rendition.current?.setMarks(marks),
     search: query => rendition.current?.search(query) ?? Promise.resolve([]),
   });
-  const { panel: openPanel, setPanel: setOpenPanel } = tools;
+  const { panel: openPanel, setPanel: setOpenPanel, appearanceOpen, setAppearanceOpen } = tools;
+  const autoScroll = useAutoScroll(active && !openPanel && !appearanceOpen && !tools.selection && progress !== 1
+    && layoutAppearance.epubFlow === "scrolled",
+    pixels => rendition.current?.scrollPixels(pixels),
+    openPanel || appearanceOpen ? "请先收起侧栏" : tools.selection ? "请先取消选文" : layoutAppearance.epubFlow !== "scrolled" ? "请先切换为滚动阅读" : progress === 1 ? "已到书末" : "");
   const requestedLocation = useRef(initialLocation); requestedLocation.current = initialLocation;
   const requestedSearch = useRef(initialSearchTarget); requestedSearch.current = initialSearchTarget;
   const ready = useRef(false);
@@ -369,9 +426,9 @@ function EpubReaderView({
     }
   }, [details.publication.spine, onReady, onLocationConsumed, onSearchTargetConsumed, tools.applyMarks, tools.jump, tools.searchAndJump]);
 
-  const activeTitle = chapters.find(
+  const activeTitle = (chapters.find(chapter => chapter.id === activeHref) ?? chapters.find(
     (chapter) => chapter.id.split("#", 1)[0] === activeHref.split("#", 1)[0],
-  )?.title ?? "EPUB";
+  ))?.title ?? "EPUB";
 
   useEffect(() => {
     let current = true;
@@ -382,7 +439,11 @@ function EpubReaderView({
         if (current) setPublicationBytes(value.bytes);
       })
       .catch((reason) => {
-        if (current) setError(describeReaderError(reason, "runner"));
+        if (current) {
+          const notice = describeReaderError(reason, "runner");
+          setError(notice);
+          onOpenError?.(notice);
+        }
       });
     return () => {
       current = false;
@@ -391,22 +452,23 @@ function EpubReaderView({
 
   const handleEscape = useCallback(() => {
     if (tools.selection) tools.clearSelection();
-    else if (openPanel) setOpenPanel(null);
+    else if (tools.appearanceVisible) setAppearanceOpen(false);
+    else if (tools.navigationVisible) setOpenPanel(null);
     else if (tools.toolbarOpen) tools.setToolbarOpen(false);
-    else void leaveReader();
-  }, [leaveReader, openPanel, tools.selection, tools.clearSelection, tools.toolbarOpen, tools.setToolbarOpen, setOpenPanel]);
+    else tools.requestLeave(()=>void leaveReader());
+  }, [leaveReader, tools.appearanceVisible, tools.navigationVisible, appearanceOpen, setAppearanceOpen, openPanel, tools.selection, tools.clearSelection, tools.toolbarOpen, tools.setToolbarOpen, setOpenPanel]);
 
   const handleCommand = useCallback((command: ReaderCommandId) => {
     if (command === "reader.page.previous") rendition.current?.previous();
     if (command === "reader.page.next") rendition.current?.next();
     if (command === "reader.panel.toc.toggle") {
-      setOpenPanel((current) => current === "toc" ? null : "toc");
+      setOpenPanel((current) => current === "toc" && tools.navigationVisible ? null : "toc");
     }
     if (command === "reader.panel.appearance.toggle") {
-      setOpenPanel((current) => current === "appearance" ? null : "appearance");
+      setAppearanceOpen(current => !current || !tools.appearanceVisible);
     }
     if (command === "reader.panel.search.toggle") {
-      setOpenPanel((current) => current === "search" ? null : "search");
+      setOpenPanel((current) => current === "search" && tools.navigationVisible ? null : "search");
     }
     if (command === "reader.brightness.increase") {
       updateAppearance(nextBrightness(visibleAppearance, 1));
@@ -414,18 +476,18 @@ function EpubReaderView({
     if (command === "reader.brightness.decrease") {
       updateAppearance(nextBrightness(visibleAppearance, -1));
     }
-  }, [setOpenPanel, updateAppearance, visibleAppearance]);
+  }, [setOpenPanel, setAppearanceOpen, updateAppearance, visibleAppearance, tools.navigationVisible, tools.appearanceVisible]);
 
   const dispatchBinding = useReaderShortcuts({
     profile: shortcuts,
-    panelOpen: openPanel !== null,
+    panelOpen: openPanel !== null || appearanceOpen,
     enabled: active && !tools.selection,
     onCommand: handleCommand,
   });
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!active || event.code !== "Escape" || isReaderEditingTarget(event.target)) return;
+      if (!active || event.isComposing || event.code !== "Escape" || isReaderEditingTarget(event.target)) return;
       event.preventDefault();
       handleEscape();
     };
@@ -442,33 +504,31 @@ function EpubReaderView({
     dispatchBinding(binding);
   }, [active, dispatchBinding, handleEscape]);
 
-  const handleLocation = useCallback((location: EpubReadingLocationV1) => {
-    setActiveHref(previous => previous.split("#")[0] === location.primary.spineHref ? previous : location.primary.spineHref);
+  const handleLocation = useCallback((location: EpubReadingLocationV1, tocHref?: string) => {
+    const matchingToc = tocHref && chapters.find(chapter => {
+      if (chapter.id === tocHref) return true;
+      try { return decodeURI(chapter.id) === tocHref; } catch { return false; }
+    });
+    setActiveHref(matchingToc ? matchingToc.id : location.primary.spineHref);
     setProgress(location.progression.total);
     tools.onLocation(location);
     queue(location);
-  }, [queue, tools.onLocation]);
+  }, [chapters, queue, tools.onLocation]);
 
-  const handleRunnerError = useCallback((message: string) => {
-    setError(describeReaderError(
-      new Error(JSON.stringify({ code: "INVALID_PACKAGE", message })),
+  const handleRunnerError = useCallback((message: string, code: ReaderErrorCode = "INVALID_PACKAGE") => {
+    const notice = describeReaderError(
+      new Error(JSON.stringify({ code, message })),
       "runner",
-    ));
-  }, []);
+    );
+    setError(notice);
+    if (!ready.current) onOpenError?.(notice);
+  }, [onOpenError]);
 
-  const handleSeekProgression = useCallback((ratio: number) => {
-    const spine = details.publication.spine;
-    if (!spine.length) return;
-    const index = Math.min(spine.length - 1, Math.max(0, Math.floor(ratio * spine.length)));
-    const target = spine[index];
-    if (target) {
-      setActiveHref(target.href);
-      rendition.current?.navigate(target.href);
-    }
-  }, [details.publication.spine]);
+  const handleSeekProgression = useCallback((ratio: number) => rendition.current?.seek(ratio), []);
 
   return (
-    <main className="reader-shell" data-theme={visibleAppearance.theme} data-panel-open={openPanel ?? "none"}>
+    <main className="reader-shell" data-theme={visibleAppearance.theme} data-panel-open={openPanel ?? (appearanceOpen ? "appearance" : "none")} data-navigation-open={openPanel !== null} data-appearance-open={tools.appearanceVisible} data-tools-open={tools.toolbarOpen || openPanel !== null || appearanceOpen}
+      style={{ backgroundColor: readerCanvasColor("epub", layoutAppearance.theme) }}>
       <section className="reader-stage">
         {error && (
           <div className="reader-message reader-message--overlay">
@@ -491,6 +551,7 @@ function EpubReaderView({
               onError={handleRunnerError}
               onKeystroke={handleRenditionKeystroke}
               onHistoryState={setHistoryState}
+              onUserInput={autoScroll.pause}
             />
           : !error && <div
               className="reader-message"
@@ -503,16 +564,21 @@ function EpubReaderView({
         style={brightnessStyle(visibleAppearance)}
       />
       <ReaderHintLayer
+        readingSeconds={visibleAppearance.showReadingStatus !== false && api.extras ? runtime.seconds : undefined}
+        remainingMinutes={visibleAppearance.showReadingStatus !== false && runtime.characters && progress !== undefined
+          ? Math.ceil(runtime.characters * (1 - progress) / (visibleAppearance.readingSpeed ?? 400)) : undefined}
         chapter={activeTitle}
         progression={progress}
-        blocked={!active || openPanel !== null || !!tools.selection}
+        blocked={!active || !!tools.selection}
         historyHint={historyState.canGoBack ? "可返回链接原处" : undefined}
         onPrevious={() => rendition.current?.previous()}
         onNext={() => rendition.current?.next()}
         onSeekProgression={handleSeekProgression}
+        stepWithPageTurns
       />
-      <ReaderTools tools={tools} title={details.book.title} author={details.book.author} chapter={activeTitle} epub onBack={() => void leaveReader()} saveError={settingsError}
+      <ReaderTools autoScroll={autoScroll} extras={api.extras} tools={tools} title={details.book.title} author={details.book.author} chapter={activeTitle} epub onBack={() => tools.requestLeave(()=>void leaveReader())} saveError={settingsError}
         history={{ ...historyState, back: () => rendition.current?.historyBack(), forward: () => rendition.current?.historyForward() }} />
+      <ReaderSidebar tools={tools} title={details.book.title} epub>
       <ChapterSidebar
         chapters={chapters}
         activeId={activeHref}
@@ -520,8 +586,7 @@ function EpubReaderView({
         onOpenImages={() => setOpenPanel("images")}
         onSelect={(href) => {
           setActiveHref(href);
-          rendition.current?.navigate(href);
-          setOpenPanel(null);
+          rendition.current?.navigate(href, true);
         }}
         onClose={() => setOpenPanel(null)}
       />
@@ -529,13 +594,18 @@ function EpubReaderView({
         publicationBytes={publicationBytes}
         open={openPanel === "images"}
         onChapters={() => setOpenPanel("toc")}
+        onNavigate={href => {
+          rendition.current?.navigate(href, true);
+        }}
         onClose={() => setOpenPanel(null)}
       />
+      </ReaderSidebar>
       <AppearancePanel
+        extras={api.extras}
         appearance={visibleAppearance}
-        open={openPanel === "appearance"}
+        open={tools.appearanceVisible}
         onChange={updateAppearance}
-        onClose={() => setOpenPanel(null)}
+        onClose={() => setAppearanceOpen(false)}
         epub
         hasBookOverride={hasBookOverride}
         onBookOverrideChange={setBookOverrideEnabled}

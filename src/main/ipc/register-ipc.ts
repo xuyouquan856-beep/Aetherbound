@@ -1,5 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { z } from "zod";
+import { extrasChannels, FontEntrySchema, DictionaryEntrySchema, IndexOverviewSchema, ReadingStatisticsSchema } from "../../shared/reader-extras.js";
 import {
   AppInfoSchema, BookDetailsSchema, BookSummarySchema, ChapterContentSchema,
   CollectionBookIdsRequestSchema, CollectionCreateRequestSchema,
@@ -10,6 +11,7 @@ import {
   EpubBinaryRequestSchema, EpubBinaryResponseSchema,
   FulltextSearchRequestSchema, FulltextSearchResponseSchema,
   LibraryImportBatchResultSchema,
+  LibraryBackupPreferencesSchema,
   LibraryImportPathsRequestSchema,
   LibraryImportProgressSchema,
   LibraryRemoveRequestSchema, LibraryRemoveResultSchema,
@@ -35,14 +37,22 @@ import {
   ScanImportProgressSchema,
 } from "../../shared/contracts.js";
 import { channels } from "../../shared/ipc.js";
-import { ListReadingRecordsSchema, ReadingRecordSchema, RemoveReadingRecordSchema, SaveReadingRecordSchema } from "../../shared/reading-records.js";
+import { ListReadingRecordsSchema, ObsidianHandoffRequestSchema, ReadingRecordSchema, RemoveReadingRecordSchema, SaveReadingRecordSchema } from "../../shared/reading-records.js";
 import { publicError, ReaderError } from "../../shared/errors.js";
-import { reanchorTxtLocation } from "../../formats/txt/locator.js";
+import { resolveTxtRevision, txtBookProgress } from "../../formats/txt/locator.js";
 import { basename, extname } from "node:path";
-import { realpath, stat } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import type { Services } from "../bootstrap/services.js";
 import { moveFileToRecycleBin } from "../trash/recycle-bin.js";
 import { validatedHandler } from "./validated-handler.js";
+import { runBackupTask } from "../run-backup-task.js";
+import { TxtEncodings } from "../../shared/txt-encodings.js";
+import { decodeTxt } from "../../formats/txt/decode.js";
+import { sendRecordToObsidian } from "../obsidian-handoff.js";
+import { WindowTitleBarAppearanceSchema } from "../../shared/window-title-bar.js";
+import { setWindowTitleBar } from "../window-title-bar.js";
+import { showOriginalRecovery } from "../trash/original-recovery-notice.js";
+import type { RecycleRecovery } from "../../backend/library/recycle-original.js";
 
 const bookIdSchema = z.string().min(1).max(128).regex(/^[^\\/:]+$/);
 const bookRequest = z.object({ bookId: bookIdSchema }).strict();
@@ -98,7 +108,79 @@ function assertTrustedSender(event: IpcMainInvokeEvent) {
   }
 }
 
-export function registerIpc(services: Services) {
+export function registerIpc(services: Services, rendererReady?: (sender: WebContents) => void) {
+  const extras = services.readerExtras;
+  register(extrasChannels.fonts, validatedHandler(z.void(), z.object({ system: z.array(z.string().max(200)), custom: z.array(FontEntrySchema) }).strict(), () => extras.fonts()));
+  register(extrasChannels.importFont, validatedHandler(z.void(), FontEntrySchema.nullable(), () => extras.importFont()));
+  register(extrasChannels.removeFont, validatedHandler(z.object({ id: z.string().uuid() }).strict(), z.void(), ({ id }) => extras.removeFont(id)));
+  register(extrasChannels.lookup, validatedHandler(z.object({ word: z.string().trim().min(1).max(200), online: z.boolean() }).strict(), DictionaryEntrySchema.nullable(), ({ word, online }) => extras.lookup(word, online)));
+  register(extrasChannels.importDictionary, validatedHandler(z.void(), z.number().nullable(), () => extras.importDictionary()));
+  register(extrasChannels.dictionaryInfo, validatedHandler(z.void(), z.object({ entries:z.number().int().min(0).max(50_000) }).strict(), () => extras.dictionaryInfo()));
+  register(extrasChannels.statistics, validatedHandler(z.object({ bookId: bookIdSchema.optional() }).strict(), ReadingStatisticsSchema, ({ bookId }) => extras.statistics(bookId)));
+  register(extrasChannels.recordTime, validatedHandler(z.object({ bookId: bookIdSchema, sessionId: z.string().min(1).max(128), seconds: z.number().min(0).max(366 * 86400) }).strict(), z.void(), ({ bookId, sessionId, seconds }) => extras.recordTime(bookId, sessionId, seconds)));
+  const preset = z.object({ name: z.string().trim().min(1).max(40), appearance: ReadingAppearanceSchema }).strict();
+  register(extrasChannels.presets, validatedHandler(z.void(), z.array(preset), () => extras.presets()));
+  register(extrasChannels.savePreset, validatedHandler(preset, z.void(), ({ name, appearance }) => extras.savePreset(name, appearance)));
+  register(extrasChannels.removePreset, validatedHandler(z.object({ name: z.string().min(1).max(40) }).strict(), z.void(), ({ name }) => extras.removePreset(name)));
+  const indexOverview = async () => {
+    const books = await services.library.listBooks();
+    const overview = { ready: 0, pending: 0, error: 0, total: books.length };
+    for (const book of books) {
+      const index = services.textIndexer.getIndexState(book.id);
+      let revision: string | undefined;
+      try { revision = services.library.getSourceForBook(book.id).sourceRevision; } catch { /* Unavailable originals stay outside the ready count. */ }
+      const state = index?.sourceRevision === revision ? index?.state : undefined;
+      if (state === "ready") overview.ready++;
+      else if (state === "error") overview.error++;
+      else overview.pending++;
+    }
+    return overview;
+  };
+  register(extrasChannels.overview, validatedHandler(z.void(), IndexOverviewSchema, indexOverview));
+  register(extrasChannels.retry, validatedHandler(z.void(), z.void(), async () => {
+    for (const book of await services.library.listBooks()) {
+      if (book.availabilityStatus === "available" && (book.format === "txt" || book.preparationStatus === "ready")) services.textIndexer.enqueue(book.id);
+    }
+  }));
+  register(channels.appSetWindowTitleBar, (payload, event) =>
+    validatedHandler(WindowTitleBarAppearanceSchema, z.void(), appearance => {
+      setWindowTitleBar(BrowserWindow.fromWebContents(event.sender), appearance);
+    })(payload));
+  register(channels.appExternalOpenReady, (payload, event) =>
+    validatedHandler(z.void(), z.void(), () => rendererReady?.(event.sender))(payload));
+  const encodingSources = new WeakMap<IpcMainInvokeEvent["sender"], string>();
+  const encodingSchema = z.enum(TxtEncodings);
+  const getEncodingSource = (sender: IpcMainInvokeEvent["sender"]) => {
+    const source = encodingSources.get(sender);
+    if (!source) throw new ReaderError("INVALID_REQUEST", "请先选择 TXT 文件。");
+    return source;
+  };
+  register(channels.libraryChooseTxtForEncoding, async (payload, event) =>
+    validatedHandler(z.void(), z.string().max(260).nullable(), async () => {
+      encodingSources.delete(event.sender);
+      const selection = await dialog.showOpenDialog({ properties: ["openFile"], filters: [{ name: "TXT 书籍", extensions: ["txt"] }] });
+      const path = selection.filePaths[0];
+      if (selection.canceled || !path) return null;
+      if (extname(path).toLowerCase() !== ".txt") throw new ReaderError("FORMAT_NOT_SUPPORTED", "请选择 TXT 文件。");
+      encodingSources.set(event.sender, path);
+      return basename(path);
+    })(payload));
+  register(channels.libraryPreviewTxtEncoding, async (payload, event) =>
+    validatedHandler(encodingSchema, z.string().max(2000), async encoding => {
+      const handle = await open(getEncodingSource(event.sender), "r");
+      try {
+        const buffer = Buffer.alloc(8192);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        return decodeTxt(buffer.subarray(0, bytesRead), encoding).text.slice(0, 2000);
+      } finally { await handle.close(); }
+    })(payload));
+  register(channels.libraryImportTxtWithEncoding, async (payload, event) =>
+    validatedHandler(encodingSchema, BookSummarySchema, async encoding => {
+      const book = await services.library.importTxt(getEncodingSource(event.sender), undefined, encoding);
+      encodingSources.delete(event.sender);
+      services.textIndexer.enqueue(book.id);
+      return book;
+    })(payload));
   services.preparations.subscribe((value) => {
     const event = PublicPreparationEventSchema.parse(value);
     for (const window of BrowserWindow.getAllWindows()) {
@@ -146,6 +228,40 @@ export function registerIpc(services: Services) {
     z.void(), async url => { await shell.openExternal(url); },
   ));
   register(channels.appInfo, validatedHandler(z.void(), AppInfoSchema, () => ({ name: "Aetherbound", version: app.getVersion(), platform: process.platform })));
+  register(channels.appExportLibraryBackup, validatedHandler(LibraryBackupPreferencesSchema, z.boolean(), async preferences => {
+    const selection = await dialog.showSaveDialog({
+      title: "备份书库",
+      defaultPath: `Aetherbound-${new Date().toISOString().slice(0, 10)}.db`,
+      filters: [{ name: "Aetherbound 书库", extensions: ["db"] }],
+    });
+    if (selection.canceled || !selection.filePath) return false;
+    await runBackupTask("export", services.db, selection.filePath, preferences);
+    return true;
+  }));
+  register(channels.appRestoreLibraryBackup, validatedHandler(LibraryBackupPreferencesSchema, z.boolean(), async preferences => {
+    const selection = await dialog.showOpenDialog({
+      title: "选择书库备份", properties: ["openFile"],
+      filters: [{ name: "Aetherbound 书库", extensions: ["db"] }],
+    });
+    if (selection.canceled || !selection.filePaths[0]) return false;
+    const confirmation = await dialog.showMessageBox({
+      type: "warning",
+      title: "还原书库",
+      message: "要在下次启动时还原这份书库吗？",
+      detail: "还原会换回备份中的书目、进度、记录和设置。应用会保留当前数据库的快照，原始书籍文件仍在原目录。",
+      buttons: ["取消", "下次启动时还原"], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (confirmation.response !== 1) return false;
+    await runBackupTask("restore", services.db, selection.filePaths[0], preferences);
+    return true;
+  }));
+  register(channels.appReadRestoredPreferences, validatedHandler(z.void(), LibraryBackupPreferencesSchema.nullable(), () => {
+    const raw = services.db.db.prepare("SELECT value_json FROM settings WHERE key='restoredLocalPreferences'").pluck().get();
+    return typeof raw === "string" ? JSON.parse(raw) : null;
+  }));
+  register(channels.appClearRestoredPreferences, validatedHandler(z.void(), z.void(), () => {
+    services.db.db.prepare("DELETE FROM settings WHERE key='restoredLocalPreferences'").run();
+  }));
   register(channels.libraryList, validatedHandler(z.void(), z.array(BookSummarySchema), () => services.library.listBooks()));
   register(channels.libraryImportTxt, validatedHandler(z.void(), LibraryImportBatchResultSchema, async () => {
     const selection = await dialog.showOpenDialog({
@@ -173,10 +289,16 @@ export function registerIpc(services: Services) {
   register(channels.libraryRemove, validatedHandler(
     LibraryRemoveRequestSchema,
     LibraryRemoveResultSchema,
-    ({ bookIds, deleteOriginal }) => services.library.removeBooks(bookIds, {
-      deleteOriginal,
-      moveToTrash: moveFileToRecycleBin,
-    }),
+    async ({ bookIds, deleteOriginal }) => {
+      const recoveries: RecycleRecovery[] = [];
+      const result = await services.library.removeBooks(bookIds, {
+        deleteOriginal,
+        moveToTrash: moveFileToRecycleBin,
+        onRecovery: recovery => recoveries.push(recovery),
+      });
+      if (recoveries.length) void showOriginalRecovery(recoveries).catch(() => undefined);
+      return result;
+    },
   ));
   register(channels.libraryPreparationRetry, validatedHandler(
     bookRequest,
@@ -198,7 +320,7 @@ export function registerIpc(services: Services) {
         return null;
       }
       const updated = await services.library.replaceSource(bookId, selection.filePaths[0]);
-      services.textIndexer.enqueue(updated.id);
+      if (updated.format === "txt") services.textIndexer.enqueue(updated.id);
       return updated;
     },
   ));
@@ -216,10 +338,10 @@ export function registerIpc(services: Services) {
     bookRequest,
     z.boolean(),
     async ({ bookId }) => {
-      const source = services.library.getSourceForBook(bookId);
-      const present = await stat(source.sourcePath).then((s) => s.isFile()).catch(() => false);
+      const path = services.library.getOriginalPathForReveal(bookId);
+      const present = await stat(path).then((s) => s.isFile()).catch(() => false);
       if (!present) return false;
-      shell.showItemInFolder(source.sourcePath);
+      shell.showItemInFolder(path);
       return true;
     },
   ));
@@ -352,17 +474,28 @@ export function registerIpc(services: Services) {
     }
     const document = await services.library.readDocument(bookId);
     const source = services.library.getSourceForBook(bookId);
+    if (source.sourceRevision !== document.sourceRevision) {
+      throw new ReaderError("SOURCE_CHANGED", "读取期间源文件已更新，请重新打开。");
+    }
+    services.textIndexer.enqueue(bookId);
     const persistedLocation = services.progress.get(bookId);
     let savedLocation = persistedLocation?.format === "txt" ? persistedLocation : null;
-    if (savedLocation && (savedLocation.sourceRevision !== source.sourceRevision || !document.chapters.some((chapter) => chapter.id === savedLocation?.primary.chapterId))) {
-      savedLocation = reanchorTxtLocation(document.chapters.map((chapter) => ({
+    let approximateResume = false;
+    const savedChapter = document.chapters.find(chapter => chapter.id === savedLocation?.primary.chapterId);
+    if (savedLocation && (savedLocation.sourceRevision !== source.sourceRevision || !savedChapter)) {
+      const resolved = resolveTxtRevision(document.chapters.map((chapter) => ({
         chapter,
         text: document.text.slice(chapter.startOffset, chapter.endOffset),
       })), savedLocation, source.sourceRevision);
-      services.progress.save(bookId, savedLocation, new Date().toISOString());
+      savedLocation = resolved.location;
+      approximateResume = resolved.approximate;
+      if (!approximateResume) services.progress.save(bookId, savedLocation, new Date().toISOString());
+    } else if (savedLocation && savedChapter) {
+      const resource = savedLocation.progression.resource;
+      savedLocation = { ...savedLocation, progression: { resource, total: txtBookProgress(savedChapter, resource, document.text.length) } };
     }
     const sessionId = services.sessions.openSession(bookId, source.sourceRevision, savedLocation);
-    return { book, sourceRevision: source.sourceRevision, chapters: document.chapters, savedLocation, sessionId };
+    return { book, sourceRevision: source.sourceRevision, chapters: document.chapters, savedLocation, sessionId, ...(approximateResume && { approximateResume }) };
   }));
   register(channels.readerEpubBinary, validatedHandler(
     EpubBinaryRequestSchema,
@@ -388,6 +521,14 @@ export function registerIpc(services: Services) {
   register(channels.readerRecordsRemove, validatedHandler(
     RemoveReadingRecordSchema, z.void(),
     (request) => services.records.remove(request),
+  ));
+  register(channels.readerRecordsSendToObsidian, validatedHandler(
+    ObsidianHandoffRequestSchema, z.void(), request => sendRecordToObsidian(
+      request, id => services.records.get(id), async url => {
+        if (!app.getApplicationNameForProtocol("obsidian://")) throw new Error("Missing Obsidian protocol handler.");
+        await shell.openExternal(url);
+      },
+    ),
   ));
   register(channels.settingsGet, validatedHandler(z.void(), ReadingAppearanceSchema, () => services.settings.getAppearance()));
   register(channels.settingsUpdate, validatedHandler(ReadingAppearanceSchema, ReadingAppearanceSchema, (value) => services.settings.saveAppearance(value)));

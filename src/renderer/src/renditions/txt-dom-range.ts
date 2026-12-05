@@ -1,12 +1,11 @@
 export function textOffsetInBlock(block: Element, node: Node, codeUnitOffset: number): number {
-  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-  let count = 0;
-  while (walker.nextNode()) {
-    const current = walker.currentNode;
-    if (current === node) return count + [...(current.textContent ?? "").slice(0, codeUnitOffset)].length;
-    count += [...(current.textContent ?? "")].length;
-  }
-  return count;
+  if (node !== block && !block.contains(node)) return 0;
+  const prefix = block.ownerDocument.createRange();
+  prefix.selectNodeContents(block);
+  // DOM selections can end on an element's child index, not only a text offset.
+  // Let Range resolve both forms before converting UTF-16 to locator code points.
+  prefix.setEnd(node, codeUnitOffset);
+  return [...prefix.toString()].length;
 }
 
 export function rangeForTextOffsets(block: Element, start: number, end: number): Range | null {

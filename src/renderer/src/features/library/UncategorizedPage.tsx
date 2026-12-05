@@ -1,4 +1,3 @@
-import { TransitionPresence } from "../shell/TransitionPresence.js";
 import { CheckSquare, FolderPlus, GridFour, ListBullets, X } from "@phosphor-icons/react";
 import { useMemo, useRef, useState } from "react";
 import type {
@@ -20,6 +19,7 @@ type Props = {
   libraryBooks?: BookSummary[];
   collections: CollectionSummary[];
   busy: boolean;
+  onSeriesReviewChange?(key: string | null): void;
   onOpen(book: BookSummary): void;
   onOpenDetails?(book: BookSummary): void;
   onGetMemberships(bookIds: string[]): Promise<CollectionMembership[]>;
@@ -33,6 +33,7 @@ export function UncategorizedPage({
   libraryBooks = books,
   collections,
   busy,
+  onSeriesReviewChange,
   onOpen,
   onOpenDetails,
   onGetMemberships,
@@ -76,6 +77,11 @@ export function UncategorizedPage({
     setEditing(false);
   }
 
+  function review(suggestion: SeriesSuggestion | null) {
+    setReviewing(suggestion);
+    onSeriesReviewChange?.(suggestion?.key ?? null);
+  }
+
   return (
     <section className="unorganized-page" aria-labelledby="unorganized-title">
       <header className="collections-page__header">
@@ -102,8 +108,8 @@ export function UncategorizedPage({
         onCreateCollection={onCreateCollection}
         onGetCollection={onGetCollection}
         onAddBooksToCollection={onAddBooksToCollection}
-        onCancel={() => setReviewing(null)}
-        onDone={() => { setReviewing(null); finish(); }}
+        onCancel={() => review(null)}
+        onDone={() => { review(null); finish(); }}
       /> : <section className="series-suggestions" aria-label="系列归类建议">
         <div className="series-suggestions__heading">
           <div><h2>可能属于同一系列</h2><p>先检查每组书，再决定补进旧珍藏或新建珍藏。</p></div>
@@ -119,10 +125,10 @@ export function UncategorizedPage({
                   <span className="series-suggestion__cover" aria-hidden="true">{preview && <><GeneratedBookCover book={preview} />{preview.coverUrl && <PublicationCoverImage url={preview.coverUrl} alt="" loading="lazy" className="series-suggestion__image" />}</>}</span>
                   <div className="series-suggestion__info">
                     <strong>{suggestion.name}</strong>
-                    <div className="series-suggestion__meta"><span>{suggestion.bookIds.length} 本待整理</span><span>{target ? `补入已有珍藏《${target.name}》` : "可新建珍藏"}</span></div>
+                    <div className="series-suggestion__meta">{suggestion.author && <span>{suggestion.author}</span>}<span>{suggestion.bookIds.length} 本待整理</span><span>{target ? `补入已有珍藏《${target.name}》` : "可新建珍藏"}</span></div>
                     <p>{suggestion.bookIds.slice(0, 3).map((id) => bookById.get(id)?.title).filter(Boolean).join("、")}</p>
                   </div>
-                  <button className="button" type="button" aria-label={`检查系列《${suggestion.name}》`} onClick={() => { finish(); setReviewing(suggestion); }}>检查并归类</button>
+                  <button className="button" type="button" aria-label={`检查系列《${suggestion.name}》${suggestion.author ? `，${suggestion.author}` : ""}`} onClick={() => { finish(); review(suggestion); }}>检查并归类</button>
                 </article>;
               })}
             </div>
@@ -191,7 +197,7 @@ export function UncategorizedPage({
         />
       ))}
 
-      <TransitionPresence>{organizing && (
+      {organizing && (
         <AddToCollectionsDialog
           bookIds={selectedIds}
           collections={collections}
@@ -202,7 +208,7 @@ export function UncategorizedPage({
           onCancel={() => setOrganizing(false)}
           onDone={finish}
         />
-      )}</TransitionPresence>
+      )}
     </section>
   );
 }

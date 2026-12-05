@@ -3,11 +3,12 @@ import { join } from "node:path";
 import type { ScanFindingRecord } from "./scan-finding-repository.js";
 import { ScanFindingRepository } from "./scan-finding-repository.js";
 import { DuplicateResolver, type DuplicateCandidate, type ExactDuplicateGroup } from "./duplicate-resolver.js";
-import { resolveSeries } from "./series-resolver.js";
+import { compareSeriesVolumes, resolveSeriesFromNames, type SeriesResolution } from "./series-resolver.js";
 import type { LibraryLinkIndex } from "./library-link.js";
 import type { InventoryMetadata } from "../../shared/contracts.js";
 import { InventoryMetadataSchema } from "../../shared/contracts.js";
 import type { FileInventoryRepository } from "./file-inventory-repository.js";
+import { splitSeriesByAuthor } from "../../shared/series-authors.js";
 
 type InventoryRow = {
   id: string;
@@ -21,28 +22,10 @@ type InventoryRow = {
   metadata_json: string | null;
 };
 
-/**
- * Finds the volume marker in whichever of the two names has one.
- *
- * The metadata title and the file name are different sources and neither is reliable on
- * its own. A TXT whose first line reads like a title gets that line as its title, and the
- * line is usually not where the volume number lives — the file name is. An EPUB's OPF
- * title is usually the better name but frequently carries no volume marker at all, while
- * the file it came from was named "… 第7卷.epub" by whoever published it.
- *
- * So both are tried, and the one that actually yields a volume label wins. "No volume
- * found" is the only result that is not worth preferring over the other.
- */
-function detectSeries(metadataTitle: string | null, stem: string) {
-  const fromMetadata = resolveSeries({
-    metadataTitle: metadataTitle ?? stem,
-    displayFileName: stem,
-  });
-  if (fromMetadata.volumeLabel) return fromMetadata;
-  if (!metadataTitle || metadataTitle === stem) return fromMetadata;
+type ParsedInventory = { row: InventoryRow; metadata: InventoryMetadata | null; seriesResult: SeriesResolution };
 
-  const fromFileName = resolveSeries({ metadataTitle: stem, displayFileName: stem });
-  return fromFileName.volumeLabel ? fromFileName : fromMetadata;
+function volumeKey({ volumeLabel, volumeIndex }: SeriesResolution): string | null {
+  return volumeIndex === null ? volumeLabel?.replace(/巻$/u, "卷") ?? null : String(volumeIndex);
 }
 
 export type RunLocalResolutionInput = {
@@ -55,6 +38,7 @@ export type RunLocalResolutionInput = {
   libraryLink: LibraryLinkIndex;
   /** Used to persist content hashes so a later scan does not re-read every file. */
   inventory: FileInventoryRepository;
+  signal?: AbortSignal;
 };
 
 export type RunLocalResolutionResult = {
@@ -80,7 +64,8 @@ export class LocalResolutionService {
   }
 
   async runLocalResolution(input: RunLocalResolutionInput): Promise<RunLocalResolutionResult> {
-    const { rootId, jobId, rootPath, computeFullHash, now, libraryLink, inventory } = input;
+    const { rootId, jobId, rootPath, computeFullHash, now, libraryLink, inventory, signal } = input;
+    signal?.throwIfAborted();
 
     const rows = this.db.prepare(
       `SELECT * FROM file_inventory
@@ -100,7 +85,7 @@ export class LocalResolutionService {
         } catch { /* skip */ }
       }
       const stem = row.relative_path.replace(/\.[^.]+$/, "");
-      return { row, metadata, seriesResult: detectSeries(metadata?.title ?? null, stem) };
+      return { row, metadata, seriesResult: resolveSeriesFromNames(metadata?.title ?? null, stem) };
     });
 
     const candidates: DuplicateCandidate[] = parsed.map(({ row }) => {
@@ -123,6 +108,7 @@ export class LocalResolutionService {
     const hashCache = new Map<string, string>();
     const dupGroups = await this.dupResolver.findExactDuplicates({
       candidates,
+      signal,
       computeFullHash: async (absolutePath) => {
         const cached = hashCache.get(absolutePath);
         if (cached) return cached;
@@ -131,6 +117,7 @@ export class LocalResolutionService {
         return hash;
       },
     });
+    signal?.throwIfAborted();
 
     // Persist the hashes this pass computed. Without this every scan re-reads every
     // candidate in full, which is the most expensive thing the scan does and, for an
@@ -185,7 +172,7 @@ export class LocalResolutionService {
       rootId: string;
       jobId: string;
       now: string;
-      entryById: Map<string, { row: InventoryRow; seriesResult: { volumeLabel: string | null } }>;
+      entryById: ReadonlyMap<string, ParsedInventory>;
     },
   ): ScanFindingRecord {
     const { rootId, jobId, now, entryById } = context;
@@ -194,12 +181,13 @@ export class LocalResolutionService {
     // one case where "these files are identical" and "these files are the same book"
     // disagree. That must never be auto-resolved, so it is always routed to review —
     // and since every decision is manual now, the flag exists to warn in the UI.
-    const volumeLabels = new Set<string>();
+    const volumes = new Set<string>();
     for (const id of group.candidateIds) {
-      const label = entryById.get(id)?.seriesResult.volumeLabel;
-      if (label) volumeLabels.add(label);
+      const entry = entryById.get(id);
+      const key = entry ? volumeKey(entry.seriesResult) : null;
+      if (key) volumes.add(key);
     }
-    const volumeConflict = volumeLabels.size > 1;
+    const volumeConflict = volumes.size > 1;
 
     return this.findingRepo.upsertFinding({
       rootId,
@@ -229,11 +217,11 @@ export class LocalResolutionService {
    * The previous version grouped on `normalizedSeries`, which `resolveSeries` also
    * returns for a title with no volume marker at all — so a `.txt` and a `.epub` of one
    * book, or any two files the resolver failed on, were reported as a "series". A group
-   * now has to show real evidence of being a series: at least two members, every member
-   * carrying a volume label, and at least two distinct labels.
+   * now has to show distinct volume identities. Ambiguous editions can be resolved
+   * during shelf review, where the user can choose individual books.
    */
   private groupSeries(
-    parsed: Array<{ row: InventoryRow; seriesResult: { normalizedSeries: string; volumeLabel: string | null; volumeIndex: number | null; confidence: number } }>,
+    parsed: ParsedInventory[],
   ): Array<{ name: string; members: typeof parsed; volumeLabels: string[]; volumeIndexes: number[]; confidence: number }> {
     const groups = new Map<string, typeof parsed>();
     for (const entry of parsed) {
@@ -246,19 +234,22 @@ export class LocalResolutionService {
     }
 
     const result: Array<{ name: string; members: typeof parsed; volumeLabels: string[]; volumeIndexes: number[]; confidence: number }> = [];
-    for (const [name, members] of groups) {
-      if (members.length < 2) continue;
-      const labels = members.map((m) => m.seriesResult.volumeLabel as string);
-      if (new Set(labels).size < 2) continue;
-      result.push({
-        name,
-        members,
-        volumeLabels: labels,
-        volumeIndexes: members
-          .map((m) => m.seriesResult.volumeIndex)
-          .filter((index): index is number => index !== null),
-        confidence: Math.min(...members.map((m) => m.seriesResult.confidence)),
-      });
+    for (const [name, entries] of groups) {
+      const authorGroups = splitSeriesByAuthor(entries, ({ metadata }) => metadata?.author);
+      for (const members of authorGroups) {
+        const volumes = new Set(members.map(({ seriesResult }) => volumeKey(seriesResult)));
+        if (members.length < 2 || volumes.size !== members.length) continue;
+        const ordered = [...members].sort((left, right) => compareSeriesVolumes(left.seriesResult, right.seriesResult));
+        const author = authorGroups.length > 1 ? ordered[0]?.metadata?.author : null;
+        result.push({
+          name: author ? `${name}（${author}）` : name,
+          members: ordered,
+          volumeLabels: ordered.map(({ seriesResult }) => seriesResult.volumeLabel!),
+          volumeIndexes: ordered.map(({ seriesResult }) => seriesResult.volumeIndex)
+            .filter((index): index is number => index !== null),
+          confidence: Math.min(...members.map(({ seriesResult }) => seriesResult.confidence)),
+        });
+      }
     }
     return result;
   }

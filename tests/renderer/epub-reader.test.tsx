@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReaderView } from "../../src/renderer/src/features/reader/ReaderView.js";
@@ -128,13 +128,14 @@ describe("EPUB reader shell", () => {
       const frame = await screen.findByTitle("EPUB 正文");
       const initialSource = frame.getAttribute("src");
       fireEvent.click(screen.getByRole("button", { name: /^阅读工具$/ }));
-      fireEvent.click(screen.getByRole("button", { name: "图片" }));
+      fireEvent.click(screen.getByRole("button", { name: "阅读导航" }));
+      fireEvent.click(screen.getByRole("tab", { name: "插图" }));
       expect(screen.getByRole("complementary", { name: "图片目录" })).toHaveAttribute("data-open", "true");
       fireEvent.click(await screen.findByRole("button", { name: "查看封面" }));
       expect(screen.getByRole("dialog", { name: "封面大图" })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "下一张图片" }));
       expect(screen.getByRole("dialog", { name: "插图 1大图" })).toBeInTheDocument();
-      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape", code: "Escape" });
+      fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(screen.getByRole("complementary", { name: "图片目录" })).toHaveAttribute("data-open", "true");
       expect(frame.getAttribute("src")).toBe(initialSource);
@@ -158,7 +159,7 @@ describe("EPUB reader shell", () => {
     expect(screen.getByTestId("epub-binary-loading")).toBeVisible();
     await waitFor(() => expect(readerApi.reader.getEpubBinary)
       .toHaveBeenCalledWith("book-1", "rev-1"));
-    expect(await screen.findByTitle(/EPUB/)).toBeVisible();
+    expect(await screen.findByTitle("EPUB 正文")).toBeVisible();
   });
 
   it("forwards EPUB open phases to the application trace", async () => {
@@ -229,13 +230,15 @@ describe("EPUB reader shell", () => {
     expect(screen.getByRole("button", { name: /第二章/ })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { code: "KeyV" });
-    expect(screen.getByLabelText("目录", { selector: "aside" })).toHaveAttribute("data-open", "false");
+    expect(screen.getByLabelText("目录", { selector: "aside" })).toHaveAttribute("data-open", "true");
     expect(screen.getByRole("complementary", { name: "阅读外观" })).toHaveAttribute("data-open", "true");
     expect(screen.getByRole("slider", { name: "字号" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "滚动阅读" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "排版" }));
     expect(screen.getByRole("button", { name: "单栏阅读" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "双栏阅读" })).toBeInTheDocument();
     expect(screen.getByRole("slider", { name: "段间距" })).toBeInTheDocument();
+    fireEvent.click(screen.getByText("精细间距与粗细", { selector: "summary" }));
     expect(screen.getByRole("slider", { name: "字距" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "首行缩进两字" })).toBeInTheDocument();
 
@@ -274,6 +277,8 @@ describe("EPUB reader shell", () => {
         binding: { code: "Escape", ctrl: false, alt: false, shift: false, meta: false },
       },
     }));
+    await waitFor(() => expect(screen.getByLabelText("目录",{selector:"aside"})).toHaveAttribute("data-open","false"));
+    fireEvent.keyDown(window, { code: "Escape" });
     await waitFor(() => expect(onBack).toHaveBeenCalledOnce());
   });
 
@@ -297,9 +302,11 @@ describe("EPUB reader shell", () => {
 
     fireEvent.keyDown(window, { code: "KeyV" });
     expect(screen.getByRole("button", { name: "滚动阅读" })).toHaveAttribute("data-active", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "排版" }));
     expect(screen.getByRole("button", { name: "单栏阅读" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "双栏阅读" })).toBeDisabled();
 
+    fireEvent.click(screen.getByRole("tab", { name: "常用" }));
     fireEvent.click(screen.getByRole("button", { name: "分页阅读" }));
     await waitFor(() => expect(readerApi.settings.updateAppearance).toHaveBeenCalledWith(
       expect.objectContaining({ epubFlow: "paginated", epubColumns: "single" }),
@@ -328,14 +335,14 @@ describe("EPUB reader shell", () => {
 
     fireEvent.load(frame);
 
-    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    await waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
       command: "open",
       appearance: expect.objectContaining({
         epubFlow: "scrolled",
         epubColumns: "single",
         measure: 880,
       }),
-    }), "reader-rendition://epub", expect.any(Array));
+    }), "reader-rendition://epub", expect.any(Array)));
   });
 
   it("exposes internal-link back and forward only when the runner reports them", async () => {
@@ -397,34 +404,29 @@ describe("EPUB reader shell", () => {
 
     const frame = await screen.findByTitle("EPUB 正文") as HTMLIFrameElement;
     const nonce = new URL(frame.src).searchParams.get("nonce");
-    window.dispatchEvent(new MessageEvent("message", {
-      origin: "reader-rendition://epub",
-      source: frame.contentWindow,
-      data: {
-        channel: "reader-epub-event",
-        version: 1,
-        bookId: "book-1",
-        sourceRevision: "rev-1",
-        nonce,
-        event: "ready",
-      },
-    }));
+    fireEvent.load(frame);
     const moved = { ...restoredLocation, progression: { resource: 0.7, total: 0.73 } };
-    window.dispatchEvent(new MessageEvent("message", {
-      origin: "reader-rendition://epub",
-      source: frame.contentWindow,
-      data: {
+    act(() => {
+      const identity = {
         channel: "reader-epub-event",
         version: 1,
         bookId: "book-1",
         sourceRevision: "rev-1",
         nonce,
-        event: "relocated",
-        location: moved,
-      },
-    }));
+      };
+      for (const data of [
+        { ...identity, event: "ready" },
+        { ...identity, event: "relocated", location: moved },
+      ]) {
+        window.dispatchEvent(new MessageEvent("message", {
+          origin: "reader-rendition://epub",
+          source: frame.contentWindow,
+          data,
+        }));
+      }
+    });
 
-    await waitFor(() => expect(hints).toHaveTextContent("73%"));
+    expect(screen.getByTestId("reader-hints")).toHaveTextContent("73%");
     expect(JSON.stringify(moved)).not.toMatch(/pageNumber|displayPage/i);
   });
   it("shows an indeterminate state whenever total progression is unavailable", async () => {

@@ -6,8 +6,9 @@ import { CommandBar } from "./CommandBar.js";
 import { Sidebar } from "./Sidebar.js";
 import { LivingSky } from "../library/LivingSky.js";
 import { LibrarySettings } from "./LibrarySettings.js";
+import "../library/import-notices.css";
 
-export type AppPage = "home" | "books" | "collections" | "uncategorized" | "scan" | "settings";
+export type AppPage = "home" | "books" | "collections" | "uncategorized" | "scan" | "settings" | "search";
 
 type AppShellProps = {
   page: AppPage;
@@ -27,10 +28,13 @@ type AppShellProps = {
     onChange(value: string): void;
   };
   busy: boolean;
+  onOpenCommands?(): void;
   onNavigate(next: AppPage): void;
   onImportFiles(): void;
   onImportFolder(): void;
   onImportOrganizedFolder(): void;
+  onChooseEncoding?(): void;
+  importNotices?: ReactNode;
   children: ReactNode;
 };
 
@@ -47,10 +51,13 @@ export function AppShell({
   scrollFrozen = false,
   search,
   busy,
+  onOpenCommands,
   onNavigate,
   onImportFiles,
   onImportFolder,
   onImportOrganizedFolder,
+  onChooseEncoding,
+  importNotices,
   children,
 }: AppShellProps) {
   const pageRef = useRef<HTMLElement>(null);
@@ -80,12 +87,20 @@ export function AppShell({
     scrollPositions.current.set(viewKey, event.currentTarget.scrollTop);
   }
 
+  function changeSettingsSubpage(next: typeof settingsSubpage) {
+    const workspace = pageRef.current;
+    if (workspace && !scrollFrozen) scrollPositions.current.set(viewKey, workspace.scrollTop);
+    onSettingsSubpageChange?.(next);
+  }
+
   const toolbar = (<CommandBar
           search={search}
           busy={busy}
+          onOpenCommands={onOpenCommands}
           onImportFiles={onImportFiles}
           onImportFolder={onImportFolder}
           onImportOrganizedFolder={onImportOrganizedFolder}
+          onChooseEncoding={onChooseEncoding}
         />);
   return (
     <HomeImportContext.Provider value={toolbar}>
@@ -101,8 +116,8 @@ export function AppShell({
           books={books}
           motion={motionEnabled}
           collapsed={collapsed}
-          initialSubpage={settingsSubpage}
-          onSubpageChange={onSettingsSubpageChange}
+          subpage={settingsSubpage}
+          onSubpageChange={changeSettingsSubpage}
           appearance={appearance}
           onAppearanceChange={onAppearanceChange}
           shortcuts={shortcuts}
@@ -119,6 +134,7 @@ export function AppShell({
           }}
         >{children}</LibrarySettings> : children}</main>
       </div>
+      {importNotices && <div className="library-import-notices" inert={scrollFrozen || undefined}>{importNotices}</div>}
     </div>
     </HomeImportContext.Provider>
   );

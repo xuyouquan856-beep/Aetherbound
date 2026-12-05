@@ -1,13 +1,14 @@
 import { existsSync } from "node:fs";
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibraryService } from "../../src/backend/library/library-service.js";
-import { COVER_THUMBNAIL_FILE } from "../../src/backend/library/epub-preparation-service.js";
+import { COVER_THUMBNAIL_FILE, EpubPreparationService } from "../../src/backend/library/epub-preparation-service.js";
 import { BookSummarySchema } from "../../src/shared/contracts.js";
-import { openDatabase } from "../../src/backend/storage/database.js";
+import { openDatabase, restoreLibraryIntoEmptyProfile } from "../../src/backend/storage/database.js";
+import { exportLibraryBackup } from "../../src/backend/storage/library-backup.js";
 
 const cleanup: string[] = [];
 afterEach(async () => Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true }))));
@@ -42,6 +43,87 @@ async function setup() {
 }
 
 describe("EPUB library import", () => {
+  it("preserves edited shelf metadata when recovery rebuilds an EPUB cache", async () => {
+    const { root, opened, service } = await setup();
+    try {
+      const source = join(root, "source.epub");
+      const backup = join(root, "backup.db");
+      const recoveredRoot = join(root, "recovered");
+      await writeFile(source, await fixture());
+      const book = await service.importEpub(source);
+      service.updateBookMetadata(book.id, { title: "书架书名", author: null });
+      exportLibraryBackup(opened, backup, {});
+      restoreLibraryIntoEmptyProfile(backup, recoveredRoot);
+
+      const recovered = openDatabase(recoveredRoot);
+      try {
+        const library = new LibraryService(recovered.db, recovered.dataRoot);
+        expect(library.getBook(book.id).preparationStatus).toBe("queued");
+        await library.importEpub(source);
+        expect(library.getBook(book.id)).toMatchObject({
+          id: book.id, title: "书架书名", author: null, preparationStatus: "ready",
+        });
+        await expect(library.readPublication(book.id)).resolves.toMatchObject({ bookId: book.id });
+      } finally { recovered.close(); }
+    } finally { opened.close(); }
+  });
+
+  it("rebuilds a missing cache for an identical relocated EPUB without replacing its revision", async () => {
+    const { root, opened, service } = await setup();
+    try {
+      const source = join(root, "original.epub");
+      const relocated = join(root, "relocated.epub");
+      await writeFile(source, await fixture());
+      const book = await service.importEpub(source);
+      const publication = await service.readPublication(book.id);
+      service.updateBookMetadata(book.id, { title: "书架书名", author: null });
+      await rename(source, relocated);
+      await rm(service.getPreparedEpubPath(book.id, publication.sourceRevision)!);
+      await expect(service.replaceSource(book.id, relocated)).resolves.toMatchObject({
+        id: book.id, title: "书架书名", author: null,
+      });
+      expect(service.getSourceForBook(book.id)).toMatchObject({ sourcePath: relocated, sourceRevision: publication.sourceRevision });
+      await expect(service.readPublication(book.id)).resolves.toMatchObject({ sourceRevision: publication.sourceRevision, toc: publication.toc });
+    } finally { opened.close(); }
+  });
+
+  it("keeps one cache rebuild in flight when identical copies are relinked concurrently", async () => {
+    const { root, opened, service } = await setup();
+    const source = join(root, "original.epub");
+    const relocated = join(root, "relocated.epub");
+    let allowPreparation!: () => void;
+    const preparationAllowed = new Promise<void>(resolve => { allowPreparation = resolve; });
+    let firstRelink: ReturnType<LibraryService["replaceSource"]> | undefined;
+    try {
+      await writeFile(source, await fixture());
+      const book = await service.importEpub(source);
+      const revision = service.getSourceForBook(book.id).sourceRevision;
+      await rename(source, relocated);
+      await rm(service.getPreparedEpubPath(book.id, revision)!);
+      const prepare = EpubPreparationService.prototype.prepare;
+      let notifyPreparation!: () => void;
+      const inProgress = new Promise<void>(resolve => { notifyPreparation = resolve; });
+      const spy = vi.spyOn(EpubPreparationService.prototype, "prepare").mockImplementation(async function (this: EpubPreparationService, ...args) {
+        notifyPreparation();
+        await preparationAllowed;
+        return prepare.apply(this, args);
+      });
+      firstRelink = service.replaceSource(book.id, relocated);
+      await inProgress;
+      await expect(service.replaceSource(book.id, relocated)).resolves.toMatchObject({ id: book.id, preparationStatus: "preparing" });
+      expect(spy).toHaveBeenCalledTimes(1);
+      allowPreparation();
+      await expect(firstRelink).resolves.toMatchObject({ id: book.id });
+      expect(service.getBook(book.id).preparationStatus).toBe("ready");
+      await expect(service.readPublication(book.id)).resolves.toMatchObject({ sourceRevision: revision });
+    } finally {
+      allowPreparation();
+      await firstRelink?.catch(() => undefined);
+      vi.restoreAllMocks();
+      opened.close();
+    }
+  });
+
   it("prepares before committing and returns a path-free EPUB summary/publication", async () => {
     const { root, opened, service } = await setup();
     const source = join(root, "source.epub");
@@ -251,7 +333,7 @@ describe("EPUB library import", () => {
     const again = await service.importEpub(source);
     const nextRevision = service.getSourceForBook(first.id).sourceRevision;
     expect(again.id).toBe(first.id);
-    expect(nextRevision).not.toBe(firstRevision);
+    expect(nextRevision).toBe(firstRevision);
     await expect(access(service.getPreparedEpubPath(first.id, nextRevision)!)).resolves.toBeUndefined();
     opened.close();
   });

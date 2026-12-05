@@ -2,6 +2,16 @@
 import { describe, expect, it } from "vitest";
 import { parseEpubRunnerCommand, parseEpubRunnerEvent } from "../../src/renderer/src/epub-runner/protocol.js";
 import { textOffsetInBlock, rangeForTextOffsets } from "../../src/renderer/src/renditions/txt-dom-range.js";
+import { selectionToolbarPosition } from "../../src/renderer/src/features/reader/ReaderTools.js";
+
+it("positions the measured toolbar above a selection and keeps wrapped toolbars within the viewport", () => {
+  const position = selectionToolbarPosition({ x: 600, y: 240, width: 150, height: 70 }, { width: 580, height: 44 }, { width: 1000, height: 700 });
+  expect(position.top + 44).toBeLessThan(240);
+  expect(position.left + 580).toBeLessThanOrEqual(992);
+  const narrow = selectionToolbarPosition({ x: 5, y: 75, width: 100, height: 30 }, { width: 300, height: 90 }, { width: 320, height: 400 });
+  expect(narrow.left).toBe(8);
+  expect(narrow.top).toBe(117);
+});
 
 const identity = { version: 1 as const, bookId: "book-1", sourceRevision: "rev-1", nonce: "nonce-1" };
 const location = {
@@ -30,6 +40,15 @@ describe("reading interaction protocol", () => {
 });
 
 describe("TXT DOM range offsets", () => {
+  it("resolves element child boundaries as well as text boundaries", () => {
+    const p = document.createElement("p"); p.innerHTML = "A😀<em>中文</em>B";
+    expect(textOffsetInBlock(p,p,0)).toBe(0);
+    expect(textOffsetInBlock(p,p,1)).toBe(2);
+    expect(textOffsetInBlock(p,p,2)).toBe(4);
+    expect(textOffsetInBlock(p,p,3)).toBe(5);
+    expect(textOffsetInBlock(p,p.querySelector("em")!,0)).toBe(2);
+    expect(textOffsetInBlock(p,p.querySelector("em")!,1)).toBe(4);
+  });
   it("counts Unicode code points before a selected range", () => {
     const p = document.createElement("p"); p.textContent = "A😀中B";
     const text = p.firstChild!;

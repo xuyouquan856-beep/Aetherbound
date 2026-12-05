@@ -10,6 +10,13 @@ afterEach(() => {
 });
 
 describe("useDeferredAppearance", () => {
+  it("paints a theme immediately while keeping pending geometry deferred", () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useDeferredAppearance(DefaultReadingAppearance, vi.fn(), 100));
+    act(() => result.current.update({ ...DefaultReadingAppearance, theme: "library", fontSize: 30 }));
+    expect(result.current.layout.theme).toBe("library");
+    expect(result.current.layout.fontSize).toBe(DefaultReadingAppearance.fontSize);
+  });
   it("updates controls immediately but commits and reflows only the newest value", async () => {
     vi.useFakeTimers();
     const onCommit = vi.fn(async () => undefined);

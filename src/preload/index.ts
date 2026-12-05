@@ -19,16 +19,60 @@ import {
   ScanImportProgressSchema,
 } from "../shared/contracts.js";
 import { channels } from "../shared/ipc.js";
+import { extrasChannels } from "../shared/reader-extras.js";
+import { ExternalOpenEventSchema } from "../shared/external-open.js";
 
-export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "removeListener">): ReaderApi {
+export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "removeListener"> & Partial<Pick<IpcRenderer, "send">>): ReaderApi {
+  const closeListeners = new Set<() => Promise<void>>();
+  if (ipc.send) ipc.on(channels.appPrepareToClose, async (_event, requestId: unknown) => {
+    if (typeof requestId !== "string") return;
+    const outcomes = await Promise.allSettled([...closeListeners].map(async listener => listener()));
+    ipc.send?.(channels.appReadyToClose, requestId, outcomes.every(outcome => outcome.status === "fulfilled"));
+  });
   return {
-    app: { getInfo: () => ipc.invoke(channels.appInfo), openExternalUrl: url => ipc.invoke(channels.appOpenExternalUrl, url) },
+    extras: {
+      indexOverview: () => ipc.invoke(extrasChannels.overview),
+      retryIndex: () => ipc.invoke(extrasChannels.retry),
+      fonts: () => ipc.invoke(extrasChannels.fonts),
+      importFont: () => ipc.invoke(extrasChannels.importFont),
+      removeFont: id => ipc.invoke(extrasChannels.removeFont, { id }),
+      lookup: (word, online = false) => ipc.invoke(extrasChannels.lookup, { word, online }),
+      importDictionary: () => ipc.invoke(extrasChannels.importDictionary),
+      dictionaryInfo: () => ipc.invoke(extrasChannels.dictionaryInfo),
+      statistics: bookId => ipc.invoke(extrasChannels.statistics, { bookId }),
+      recordTime: (bookId, sessionId, seconds) => ipc.invoke(extrasChannels.recordTime, { bookId, sessionId, seconds }),
+      presets: () => ipc.invoke(extrasChannels.presets),
+      savePreset: (name, appearance) => ipc.invoke(extrasChannels.savePreset, { name, appearance }),
+      removePreset: name => ipc.invoke(extrasChannels.removePreset, { name }),
+    },
+    app: {
+      getInfo: () => ipc.invoke(channels.appInfo),
+      setWindowTitleBar: appearance => ipc.invoke(channels.appSetWindowTitleBar, appearance),
+      onExternalOpen: listener => {
+        const handler = (_event: unknown, payload: unknown) => {
+          const parsed = ExternalOpenEventSchema.safeParse(payload);
+          if (parsed.success) listener(parsed.data);
+        };
+        ipc.on(channels.appExternalOpen, handler);
+        void ipc.invoke(channels.appExternalOpenReady).catch(() => undefined);
+        return () => ipc.removeListener(channels.appExternalOpen, handler);
+      },
+      openExternalUrl: url => ipc.invoke(channels.appOpenExternalUrl, url),
+      exportLibraryBackup: preferences => ipc.invoke(channels.appExportLibraryBackup, preferences),
+      restoreLibraryBackup: (preferences) => ipc.invoke(channels.appRestoreLibraryBackup, preferences),
+      readRestoredPreferences: () => ipc.invoke(channels.appReadRestoredPreferences),
+      clearRestoredPreferences: () => ipc.invoke(channels.appClearRestoredPreferences),
+    },
     records: {
       list: (filter = {}) => ipc.invoke(channels.readerRecordsList, filter),
       save: (input) => ipc.invoke(channels.readerRecordsSave, input),
       remove: (request) => ipc.invoke(channels.readerRecordsRemove, request),
+      sendToObsidian: request => ipc.invoke(channels.readerRecordsSendToObsidian, request),
     },
     library: {
+      chooseTxtForEncoding: () => ipc.invoke(channels.libraryChooseTxtForEncoding),
+      previewTxtEncoding: encoding => ipc.invoke(channels.libraryPreviewTxtEncoding, encoding),
+      importTxtWithEncoding: encoding => ipc.invoke(channels.libraryImportTxtWithEncoding, encoding),
       list: () => ipc.invoke(channels.libraryList),
       importTxt: () => ipc.invoke(channels.libraryImportTxt),
       importEpub: () => ipc.invoke(channels.libraryImportEpub),
@@ -46,16 +90,16 @@ export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "remove
       updateBook: (input) => ipc.invoke(channels.libraryUpdateBook, input),
       setReadingState: (input) => ipc.invoke(channels.librarySetReadingState, input),
       revealInFolder: (bookId) => ipc.invoke(channels.libraryRevealInFolder, { bookId }),
-      importPaths: (paths) => ipc.invoke(channels.libraryImportPaths, { paths }),
-      getFilePath: (file) => {
-        try {
-          if (webUtils && typeof webUtils.getPathForFile === "function") {
-            return webUtils.getPathForFile(file) || null;
+      importDroppedFiles: async (files) => {
+        const paths = [...new Set(files.flatMap(file => {
+          try {
+            const path = webUtils.getPathForFile(file);
+            return /\.(txt|epub)$/i.test(path) ? [path] : [];
+          } catch {
+            return [];
           }
-        } catch {
-          // Fallback in non-Electron environments
-        }
-        return null;
+        }))];
+        return paths.length ? ipc.invoke(channels.libraryImportPaths, { paths }) : { status: "cancelled" };
       },
       retryPreparation: (bookId) =>
         ipc.invoke(channels.libraryPreparationRetry, { bookId }),
@@ -94,6 +138,10 @@ export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "remove
       },
     },
     reader: {
+      onPrepareToClose: (listener) => {
+        closeListeners.add(listener);
+        return () => { closeListeners.delete(listener); };
+      },
       open: (bookId) => ipc.invoke(channels.readerOpen, { bookId }),
       getEpubBinary: (bookId, sourceRevision) =>
         ipc.invoke(channels.readerEpubBinary, { bookId, sourceRevision }),

@@ -3,6 +3,8 @@ import { basename, extname } from "node:path";
 import type Database from "better-sqlite3";
 import type { BookSummary } from "../../shared/contracts.js";
 import { ReaderError } from "../../shared/errors.js";
+import { SettingsRepository } from "../storage/settings-repository.js";
+import type { TxtEncoding } from "../../shared/txt-encodings.js";
 import { openTxt } from "../../formats/txt/adapter.js";
 import { BookRepository, type SourceRecord } from "../storage/book-repository.js";
 import { BookPreparationJobRepository } from "./book-preparation-job-repository.js";
@@ -73,6 +75,14 @@ export class LibraryAdmissionService {
     }
 
     let hash: string | null = null;
+    if (target?.fullContentHash) {
+      hash = await this.runtime.fullContentHash(path);
+      await this.assertSourceUnchanged(path, before);
+      if (target.fullContentHash === hash) {
+        this.books.relinkSource(target, path, before, this.runtime.now());
+        return this.requireBook(target.bookId);
+      }
+    }
     if (!target && !existingPath) {
       const candidate = this.books.findSourceByQuickCandidate(
         "epub",
@@ -87,26 +97,7 @@ export class LibraryAdmissionService {
         }
         const identical = this.books.findSourceByHash(hash, "epub");
         if (identical) {
-          const now = this.runtime.now();
-          this.db.prepare(`
-            UPDATE book_sources
-            SET source_path = ?,
-                quick_fingerprint_version = ?,
-                quick_fingerprint = ?,
-                file_size = ?,
-                modified_at = ?,
-                availability_status = 'available',
-                verified_at = ?
-            WHERE id = ?
-          `).run(
-            path,
-            before.version,
-            before.fingerprint,
-            before.fileSize,
-            before.modifiedAt,
-            now,
-            identical.id,
-          );
+          this.books.relinkSource(identical, path, before, this.runtime.now());
           return this.requireBook(identical.bookId);
         }
       }
@@ -178,7 +169,7 @@ export class LibraryAdmissionService {
     return this.requireBook(bookId);
   }
 
-  async admitTxt(path: string, targetBookId?: string): Promise<BookSummary> {
+  async admitTxt(path: string, targetBookId?: string, encoding?: TxtEncoding): Promise<BookSummary> {
     if (extname(path).toLowerCase() !== ".txt") {
       throw new ReaderError("FORMAT_NOT_SUPPORTED", "Only TXT files can be admitted here.");
     }
@@ -195,36 +186,48 @@ export class LibraryAdmissionService {
     if (target && existingPath && existingPath.bookId !== target.bookId) {
       throw new ReaderError("INVALID_REQUEST", "The source path belongs to another book.");
     }
-    if (!target && existingPath && this.sourceMatches(existingPath, before)) {
+    if (!encoding && !target && existingPath && this.sourceMatches(existingPath, before)) {
+      this.books.relinkSource(existingPath, path, before, this.runtime.now());
       return this.requireBook(existingPath.bookId);
     }
 
     const hash = await this.runtime.fullContentHash(path);
     await this.assertSourceUnchanged(path, before);
-    const identical = this.books.findSourceByHash(hash, "txt");
-    if (!target && !existingPath && identical) {
+    const registered = target ?? existingPath;
+    const identical = registered
+      ? registered.fullContentHash === hash ? registered : undefined
+      : this.books.findSourceByHash(hash, "txt");
+    if (identical && !encoding) {
+      if (!registered && identical.sourcePath !== path) {
+        const current = await this.runtime.quickFingerprint(identical.sourcePath).catch(() => null);
+        if (current?.isFile && this.sourceMatches(identical, current)) return this.requireBook(identical.bookId);
+        await this.assertSourceUnchanged(path, before);
+      }
+      this.books.relinkSource(identical, path, before, this.runtime.now());
       return this.requireBook(identical.bookId);
     }
 
-    const existing = target ?? existingPath;
+    const existing = registered ?? identical;
+    const settings = new SettingsRepository(this.db);
+    const selectedEncoding = encoding ?? (existing ? settings.getTxtEncoding(existing.sourceRevision) : undefined);
     const bookId = existing?.bookId ?? this.runtime.createId();
     const sourceRevision = this.runtime.createId();
-    const document = await openTxt(path, sourceRevision);
+    const document = await openTxt(path, sourceRevision, selectedEncoding);
+    if (!document.text.trim()) throw new ReaderError("FILE_NOT_READABLE", "TXT 文件没有可阅读的正文。");
     await this.assertSourceUnchanged(path, before);
     const now = this.runtime.now();
 
     this.db.transaction(() => {
+      if (selectedEncoding) settings.saveTxtEncoding(sourceRevision, selectedEncoding);
       if (existing) {
-        this.db.prepare(
-          "UPDATE books SET title = ?, author = ?, updated_at = ? WHERE id = ?",
-        ).run(document.title, document.author, now, bookId);
-        this.db.prepare(`
+        this.books.updateExtractedMetadata(bookId, document.title, document.author, now);
+        const changed = this.db.prepare(`
           UPDATE book_sources
           SET source_path = ?, quick_fingerprint_version = ?, quick_fingerprint = ?,
               full_content_hash_algorithm = 'sha256', full_content_hash = ?,
               file_size = ?, modified_at = ?, source_revision = ?,
               availability_status = 'available', verified_at = ?
-          WHERE id = ?
+          WHERE id = ? AND source_revision = ?
         `).run(
           path,
           before.version,
@@ -234,8 +237,9 @@ export class LibraryAdmissionService {
           before.modifiedAt,
           sourceRevision,
           now,
-          existing.id,
+          existing.id, existing.sourceRevision,
         );
+        if (changed.changes !== 1) throw new ReaderError("SOURCE_CHANGED", "The source changed during admission.");
       } else {
         this.db.prepare(
           "INSERT INTO books(id,format,title,author,created_at,updated_at) VALUES (?,'txt',?,?,?,?)",

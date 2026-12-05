@@ -1,3 +1,4 @@
+import { isFinished, readingPercent } from "./reading-status.js";
 import {
   ArrowCounterClockwise,
   Bookmarks,
@@ -22,6 +23,7 @@ import type {
   ReadingLocationV1,
 } from "../../../../shared/contracts.js";
 import type { ReadingRecord, ReadingRecordsApi } from "../../../../shared/reading-records.js";
+import { LibraryDialog } from "../shell/LibraryDialog.js";
 import {
   setBookCoverTone,
   toggleBookPinned,
@@ -90,8 +92,10 @@ export function BookDetailsDialog({
 }: Props) {
   const pref = useBookPreference(book.id);
   const pinned = Boolean(pref.pinned);
-  const [title, setTitle] = useState(book.title);
-  const [author, setAuthor] = useState(book.author ?? "");
+  const [draft, setDraft] = useState<{ bookId: string; title?: string; author?: string }>();
+  const edited = draft?.bookId === book.id ? draft : undefined;
+  const title = edited?.title ?? book.title;
+  const author = edited?.author ?? book.author ?? "";
   const [savingMeta, setSavingMeta] = useState(false);
   const [updatingState, setUpdatingState] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -100,22 +104,6 @@ export function BookDetailsDialog({
   const [newCollectionName, setNewCollectionName] = useState("");
   const [records, setRecords] = useState<ReadingRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
-
-  useEffect(() => {
-    setTitle(book.title);
-    setAuthor(book.author ?? "");
-  }, [book.id, book.title, book.author]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
 
   useEffect(() => {
     if (!onGetMemberships) return;
@@ -157,8 +145,8 @@ export function BookDetailsDialog({
     };
   }, [book.id, recordsApi]);
 
-  const progressPercent = Math.round(book.progress * 100);
-  const readingStatusText = book.progress >= 0.995
+  const progressPercent = readingPercent(book.progress);
+  const readingStatusText = isFinished(book)
     ? "已读完"
     : book.progress > 0
       ? `阅读中 · ${progressPercent}%`
@@ -176,7 +164,7 @@ export function BookDetailsDialog({
 
   async function handleSaveMetadata(event: React.FormEvent) {
     event.preventDefault();
-    if (!onUpdateMetadata || !title.trim()) return;
+    if (!onUpdateMetadata || !title.trim() || savingMeta) return;
     setSavingMeta(true);
     setStatusMessage(null);
     try {
@@ -185,6 +173,7 @@ export function BookDetailsDialog({
         title: title.trim(),
         author: author.trim() || null,
       });
+      setDraft(current => current === edited ? undefined : current);
       setStatusMessage("书目信息已保存");
     } catch {
       setStatusMessage("保存书目信息失败");
@@ -256,19 +245,13 @@ export function BookDetailsDialog({
   }
 
   return (
-    <div
-      className="modal-backdrop book-details-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <section
+      <LibraryDialog
         className="book-details-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="book-details-title"
+        labelledBy="book-details-title"
+        onDismiss={onClose}
+        dismissOnBackdrop
       >
+        <div className="book-details-dialog__scroll">
         <header className="book-details-dialog__header">
           <div className="book-details-dialog__cover-col">
             <div className="book-cover book-details-dialog__cover">
@@ -347,7 +330,7 @@ export function BookDetailsDialog({
                 }}
               >
                 <BookOpen size={17} />
-                {book.progress > 0 && book.progress < 0.995 ? "继续阅读" : "打开阅读"}
+                {book.progress > 0 && !isFinished(book) ? "继续阅读" : "打开阅读"}
               </button>
 
               <button
@@ -397,6 +380,7 @@ export function BookDetailsDialog({
             type="button"
             className="icon-button book-details-dialog__close"
             aria-label="关闭书籍详情"
+            data-dialog-focus
             onClick={onClose}
           >
             <X size={20} />
@@ -418,10 +402,11 @@ export function BookDetailsDialog({
                 <input
                   type="text"
                   aria-label="编辑书名"
+                  disabled={savingMeta}
                   value={title}
                   maxLength={200}
                   required
-                  onChange={(e) => setTitle(e.target.value)}
+                  onChange={(e) => setDraft({ ...edited, bookId: book.id, title: e.target.value })}
                 />
               </label>
               <label>
@@ -429,10 +414,11 @@ export function BookDetailsDialog({
                 <input
                   type="text"
                   aria-label="编辑作者"
+                  disabled={savingMeta}
                   value={author}
                   maxLength={150}
                   placeholder="未知作者"
-                  onChange={(e) => setAuthor(e.target.value)}
+                  onChange={(e) => setDraft({ ...edited, bookId: book.id, author: e.target.value })}
                 />
               </label>
               <button
@@ -456,7 +442,7 @@ export function BookDetailsDialog({
                 <button
                   type="button"
                   className="button"
-                  disabled={busy || updatingState || book.progress >= 0.995}
+                  disabled={busy || updatingState || isFinished(book)}
                   onClick={() => void handleSetReadingState("finished")}
                 >
                   <CheckCircle size={16} />
@@ -465,7 +451,7 @@ export function BookDetailsDialog({
                 <button
                   type="button"
                   className="button"
-                  disabled={busy || updatingState || (book.progress === 0 && !book.lastReadAt)}
+                  disabled={busy || updatingState || (!isFinished(book) && book.progress === 0 && !book.lastReadAt)}
                   onClick={() => void handleSetReadingState("unread")}
                 >
                   <ArrowCounterClockwise size={16} />
@@ -582,6 +568,7 @@ export function BookDetailsDialog({
           </section>
         </div>
 
+        </div>
         <footer className="book-details-dialog__footer">
           {onRequestRemove && (
             <button
@@ -600,7 +587,6 @@ export function BookDetailsDialog({
             完成
           </button>
         </footer>
-      </section>
-    </div>
+      </LibraryDialog>
   );
 }

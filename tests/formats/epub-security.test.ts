@@ -1,9 +1,11 @@
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { EpubPolicyError } from "../../src/formats/epub/errors.js";
-import { enforceArchiveBudget } from "../../src/formats/epub/archive-policy.js";
+import { enforceArchiveBudget, readArchiveEntry } from "../../src/formats/epub/archive-policy.js";
 import { prepareEpubBytes } from "../../src/formats/epub/prepare.js";
 import { normalizePublicationPath } from "../../src/formats/epub/resource-path.js";
+import { parseEpub } from "../../src/formats/epub/parser.js";
+import { sanitizePublicationDocument } from "../../src/formats/epub/sanitize.js";
 
 async function archive(entries: Record<string, string | Uint8Array>) {
   const zip = new JSZip();
@@ -22,6 +24,49 @@ function deterministicNoise(length: number) {
 }
 
 describe("EPUB security preparation", () => {
+  it("provides a style host for XHTML missing its head without moving existing body anchors", () => {
+    const prepared = sanitizePublicationDocument('<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="anchor">正文</p></body></html>', true).html;
+    expect(prepared).toMatch(/<head[\s/>]/);
+    expect(prepared.indexOf("<body")).toBeLessThan(prepared.indexOf("<head"));
+    expect(prepared).toContain('id="anchor"');
+  });
+  it.each(["html", "htm"])("uses the declared XHTML media type for .%s files", async extension => {
+    const path = `chapter.${extension}`;
+    const prepared = await prepareEpubBytes(await archive({
+      "META-INF/container.xml": '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      "book.opf": `<package><metadata><title>样书</title></metadata><manifest><item id="chapter" href="${path}" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>`,
+      [path]: '<html xmlns="http://www.w3.org/1999/xhtml"><body><script/><p>保留的正文</p></body></html>',
+    }));
+    const parsed = await parseEpub(prepared.bytes);
+    expect((await parsed.extractTextUnits()[Symbol.asyncIterator]().next()).value).toMatchObject({ text: "保留的正文" });
+  });
+  it.each(["utf8", "utf16le"] as const)("preserves sibling XHTML text and SVG after sanitizing %s XML", async (encoding) => {
+    const declaration = encoding === "utf8" ? "UTF-8" : "UTF-16";
+    const xhtml = `<?xml version="1.0" encoding="${declaration}"?><html xmlns="http://www.w3.org/1999/xhtml"><body><script/><p>正文 &amp; 图解</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0"/></svg></body></html>`;
+    const prepared = await prepareEpubBytes(await archive({
+      "chapter.xhtml": Buffer.from((encoding === "utf16le" ? "\uFEFF" : "") + xhtml, encoding),
+    }));
+    const zip = await JSZip.loadAsync(prepared.bytes);
+    const result = await zip.file("chapter.xhtml")!.async("text");
+    expect(result).not.toContain("<script");
+    expect(result).toContain("正文 &amp; 图解");
+    expect(result).toContain('viewBox="0 0 1 1"');
+    expect(result).toMatch(/encoding="utf-8"/i);
+    expect(result).not.toContain("\0");
+  });
+
+  it("resolves encoded ZIP entries and keeps chapters beneath a title-only TOC grouping", async () => {
+    const prepared = await prepareEpubBytes(await archive({
+      "META-INF/container.xml": '<container><rootfiles><rootfile full-path="EPUB/package.opf"/></rootfiles></container>',
+      "EPUB/package.opf": '<package><metadata><title>样书</title></metadata><manifest><item id="nav" href="nav.xhtml" properties="nav"/><item id="ch" href="text/%E7%AB%A0%201%25.xhtml"/></manifest><spine><itemref idref="ch"/></spine></package>',
+      "EPUB/nav.xhtml": '<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><span>上卷</span><ol><li><a href="text/%E7%AB%A0%201%25.xhtml#%E6%AE%B5">第一章</a></li></ol></li></ol></nav></body></html>',
+      "EPUB/text/章 1%.xhtml": '<html><body><p id="段">正文</p></body></html>',
+    }));
+    const parsed = await parseEpub(prepared.bytes);
+    expect(parsed.spine[0].href).toBe("EPUB/text/章 1%25.xhtml");
+    expect(parsed.toc).toMatchObject([{ label: "第一章", href: "EPUB/text/章 1%25.xhtml#%E6%AE%B5" }]);
+    expect((await parsed.extractTextUnits()[Symbol.asyncIterator]().next()).value).toMatchObject({ text: "正文" });
+  });
   it.each([
     "../escape.xhtml", "EPUB/../escape.xhtml", "/absolute.xhtml", "C:/drive.xhtml",
     "EPUB\\chapter.xhtml", "EPUB/%2e%2e/escape.xhtml", "EPUB/%252e%252e/escape.xhtml", "EPUB/\0bad.xhtml",
@@ -99,6 +144,12 @@ describe("EPUB security preparation", () => {
     const zip = new JSZip();
     zip.file("EPUB/unknown.bin", Promise.resolve("not measured"));
     expect(() => enforceArchiveBudget(zip)).toThrowError(/Invalid ZIP size metadata/);
+  });
+
+  it("limits actual entry output independently of archive metadata", async () => {
+    const zip = await JSZip.loadAsync(await archive({ "EPUB/large.txt": "长".repeat(10_000) }));
+    await expect(readArchiveEntry(zip.file("EPUB/large.txt")!, 8192)).rejects.toMatchObject({ code: "ARCHIVE_LIMIT" });
+    await expect(readArchiveEntry(zip.file("EPUB/large.txt")!, 30_000)).resolves.toHaveLength(30_000);
   });
 
   it("removes publication scripts, active elements, event handlers and remote URLs", async () => {

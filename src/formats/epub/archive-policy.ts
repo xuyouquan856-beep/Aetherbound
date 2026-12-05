@@ -1,6 +1,7 @@
 import type JSZip from "jszip";
 import { EpubPolicyError } from "./errors.js";
 import { normalizePublicationPath } from "./resource-path.js";
+import { decodePublicationText } from "./publication-text.js";
 
 export type ArchiveBudget = {
   maxSourceBytes: number;
@@ -73,4 +74,55 @@ export function enforceArchiveBudget(zip: JSZip, budget: ArchiveBudget = DEFAULT
     throw new EpubPolicyError("ARCHIVE_LIMIT", "Archive aggregate compression ratio is too high");
   }
   return { entries: entries.length, totalUncompressedBytes: total };
+}
+
+type StreamableEntry = JSZip.JSZipObject & {
+  internalStream(type: "uint8array"): JSZip.JSZipStreamHelper<Uint8Array>;
+};
+
+/** Count inflated bytes as they arrive and stop the reader before accumulating over budget. */
+export function readArchiveEntry(file: JSZip.JSZipObject, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const stream = (file as StreamableEntry).internalStream("uint8array");
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      stream.pause();
+      chunks.length = 0;
+      signal?.removeEventListener("abort", abort);
+      reject(error);
+    };
+    const abort = () => fail(new EpubPolicyError("CANCELLED", "EPUB resource read cancelled"));
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener("abort", abort, { once: true });
+    stream.on("data", chunk => {
+      if (settled) return;
+      length += chunk.byteLength;
+      if (length > limit) {
+        fail(new EpubPolicyError("ARCHIVE_LIMIT", "EPUB resource exceeds its actual byte budget"));
+        return;
+      }
+      chunks.push(chunk);
+    }).on("error", () => {
+      fail(new EpubPolicyError("INVALID_PACKAGE", "Could not decompress EPUB resource"));
+    }).on("end", () => {
+      if (settled) return;
+      const data = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) {
+        data.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      settled = true;
+      signal?.removeEventListener("abort", abort);
+      resolve(data);
+    }).resume();
+  });
+}
+
+export async function readArchiveText(file: JSZip.JSZipObject, limit: number, signal?: AbortSignal) {
+  return decodePublicationText(await readArchiveEntry(file, limit, signal));
 }

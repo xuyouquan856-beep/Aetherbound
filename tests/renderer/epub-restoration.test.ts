@@ -26,7 +26,7 @@ describe("EPUB initial restoration", () => {
 
   it("finishes exact or fallback restoration before exposing the runner as ready", async () => {
     const source = await readFile("src/renderer/src/epub-runner/main.ts", "utf8");
-    const initAt = source.indexOf("await view.init({ lastLocation })");
+    const initAt = source.indexOf("await navigateToCfi(view, lastLocation)");
     const fallbackAt = source.indexOf("await restore(restoreLocation)");
     const finishedAt = source.indexOf("restoring = false", fallbackAt);
     const readyAt = source.indexOf('dataset.ready = "true"', finishedAt);
@@ -42,8 +42,9 @@ describe("EPUB initial restoration", () => {
     expect(source).toMatch(
       /async function waitForStablePaint\(\)[\s\S]*requestAnimationFrame[\s\S]*requestAnimationFrame/,
     );
-    expect(source).toMatch(
-      /restoring = false[\s\S]*await waitForStablePaint\(\)[\s\S]*dataset\.ready = "true"/,
+    const host = await readFile("src/renderer/src/renditions/EpubRendition.tsx", "utf8");
+    expect(host).toMatch(
+      /if \(firstReady\) paintFrame = requestAnimationFrame[\s\S]*paintFrame = requestAnimationFrame[\s\S]*onReady/,
     );
   });
 

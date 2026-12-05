@@ -22,18 +22,8 @@ import { loadLibraryLinks, type LibraryLinkIndex } from "./library-link.js";
 import type { ScanFindingRecord, ScanFindingRepository } from "./scan-finding-repository.js";
 import type { DuplicateRecycleService } from "./duplicate-recycle-service.js";
 import type { ScanOperationSink } from "./model-contracts.js";
+import { compareSeriesVolumes, resolveSeriesFromNames } from "./series-resolver.js";
 import type { MixedImportFile } from "../library/library-import-service.js";
-
-/**
- * How many inventory rows one review request will walk.
- *
- * The "which of my files are not in the library yet" question can only be answered by
- * comparing every file against `book_sources`, and the comparison has to happen in
- * memory because the two sides store the path differently (relative vs absolute). The
- * cap keeps a pathological folder — someone pointing the scanner at a game install —
- * from turning a page request into an unbounded table walk on the main process.
- */
-const MAX_REVIEW_ROWS = 50_000;
 
 /** A queue-wide action stops here, reporting what it did not reach. */
 const MAX_BATCH_FINDINGS = 500;
@@ -127,16 +117,12 @@ export class ScanReviewService {
     const links = loadLibraryLinks(this.deps.db);
     const series = this.seriesContext(rootId, rootPath, links);
 
-    let present = 0;
+    const present = inventory.countPresent(rootId);
     let inLibrary = 0;
-    for (let offset = 0; offset < MAX_REVIEW_ROWS; offset += 500) {
-      const page = inventory.listPresent(rootId, { limit: 500, offset });
-      if (page.length === 0) break;
-      for (const record of page) {
-        present += 1;
+    if (links.size > 0) {
+      for (const record of inventory.presentFiles(rootId)) {
         if (links.get(join(rootPath, record.relativePath))) inLibrary += 1;
       }
-      if (page.length < 500) break;
     }
 
     // The duplicate numbers need the candidates behind each finding (for the size and
@@ -229,52 +215,39 @@ export class ScanReviewService {
     const root = roots.getById(rootId);
     const links = loadLibraryLinks(this.deps.db);
 
-    const matches: FileInventoryRecord[] = [];
+    const pageIds: string[] = [];
     let inLibrary = 0;
-    let examinedTotal = 0;
+    let total = 0;
+    const present = inventory.countPresent(rootId);
 
-    const pageSize = 500;
-    for (let offset = 0; offset < MAX_REVIEW_ROWS; offset += pageSize) {
-      const page = inventory.listPresent(rootId, { limit: pageSize, offset });
-      if (page.length === 0) break;
-      for (const record of page) {
-        const link = links.get(join(rootPath, record.relativePath));
-        if (link) inLibrary++;
-        examinedTotal++;
-        if (options.onlyUnimported && link) continue;
-        matches.push(record);
-      }
-      if (page.length < pageSize) break;
+    // Count matches by path but only load full metadata for the visible page.
+    for (const record of inventory.presentFiles(rootId)) {
+      const link = links.get(join(rootPath, record.relativePath));
+      if (link) inLibrary++;
+      if (options.onlyUnimported && link) continue;
+      if (total >= options.offset && pageIds.length < options.limit) pageIds.push(record.id);
+      total++;
     }
 
     return {
       rootName: root?.displayName ?? null,
-      files: matches
-        .slice(options.offset, options.offset + options.limit)
+      files: inventory.getManyByIds(pageIds)
         .map((record) => this.buildCandidate(record, rootPath, links))
         .filter((candidate): candidate is ScanFindingCandidate => candidate !== null),
-      total: matches.length,
-      present: examinedTotal,
+      total,
+      present,
       inLibrary,
       missing: inventory.countMissing(rootId),
     };
   }
 
   /** Every inventory id the library does not have yet, for "import all". */
-  listUnimportedInventoryIds(rootId: string, rootPath: string, limit = 5000): string[] {
+  listUnimportedInventoryIds(rootId: string, rootPath: string): string[] {
     const { inventory } = this.deps;
     const links = loadLibraryLinks(this.deps.db);
     const ids: string[] = [];
-    const pageSize = 500;
-    for (let offset = 0; offset < MAX_REVIEW_ROWS && ids.length < limit; offset += pageSize) {
-      const page = inventory.listPresent(rootId, { limit: pageSize, offset });
-      if (page.length === 0) break;
-      for (const record of page) {
-        if (links.get(join(rootPath, record.relativePath))) continue;
-        ids.push(record.id);
-        if (ids.length >= limit) break;
-      }
-      if (page.length < pageSize) break;
+    for (const record of inventory.presentFiles(rootId)) {
+      if (!links.get(join(rootPath, record.relativePath))) ids.push(record.id);
     }
     return ids;
   }
@@ -386,7 +359,8 @@ export class ScanReviewService {
         continue;
       }
 
-      const action = this.proposeAction(finding, inventory, links, series);
+      const candidates = this.findingCandidates(finding, inventory, links);
+      const action = this.proposeAction(finding, candidates, series);
       // The batch runs on a folder the user pointed at, so its actions are limited to
       // the ones whose consequence is unambiguous from the evidence alone.
       if (action.kind === "none") {
@@ -453,7 +427,8 @@ export class ScanReviewService {
     const rows = this.deps.db.prepare(
       `SELECT id FROM books WHERE id IN (${placeholders})`,
     ).all(...unique) as Array<{ id: string }>;
-    const present = rows.map((row) => row.id);
+    const existing = new Set(rows.map((row) => row.id));
+    const present = unique.filter((id) => existing.has(id));
     if (present.length === 0) return 0;
     await this.deps.collections.addBooks(collectionId, present);
     return present.length;
@@ -562,11 +537,12 @@ export class ScanReviewService {
     }
 
     if (outcome.status === "partial") {
+      this.deps.findings.updateStatus(finding.id, "stale", this.deps.now());
       return {
         findingId: finding.id,
-        status: "accepted",
-        applied: true,
-        summary: `已移除 ${outcome.recycled} 个重复文件（${formatBytes(outcome.reclaimedBytes)}），另有 ${outcome.failed} 个失败。`,
+        status: "stale",
+        applied: false,
+        summary: `已移除 ${outcome.recycled} 个重复文件（${formatBytes(outcome.reclaimedBytes)}），另有 ${outcome.failed} 个失败。请重新扫描后再处理剩余文件。`,
         affectedBookIds: [],
       };
     }
@@ -587,11 +563,7 @@ export class ScanReviewService {
     links: LibraryLinkIndex,
     series: SeriesContext,
   ): ScanFindingDetail {
-    const root = this.deps.roots.getById(record.rootId);
-    const candidates = inventory
-      .getManyByIds(record.candidateIds)
-      .map((row) => this.buildCandidate(row, root?.rootPath ?? "", links))
-      .filter((candidate): candidate is ScanFindingCandidate => candidate !== null);
+    const candidates = this.findingCandidates(record, inventory, links);
 
     return {
       id: record.id,
@@ -604,7 +576,7 @@ export class ScanReviewService {
       resolvedAt: record.resolvedAt,
       evidence: record.evidence,
       candidates,
-      proposedAction: this.proposeAction(record, inventory, links, series),
+      proposedAction: this.proposeAction(record, candidates, series),
     };
   }
 
@@ -727,18 +699,31 @@ export class ScanReviewService {
     return ScanFindingCandidateSchema.safeParse(candidate).success ? candidate : null;
   }
 
-  private proposeAction(
+  private findingCandidates(
     record: ScanFindingRecord,
     inventory: FileInventoryRepository,
     links: LibraryLinkIndex,
-    series: SeriesContext,
-  ): ScanProposedAction {
+  ): ScanFindingCandidate[] {
     const root = this.deps.roots.getById(record.rootId);
     const candidates = inventory
       .getManyByIds(record.candidateIds)
       .map((row) => this.buildCandidate(row, root?.rootPath ?? "", links))
       .filter((candidate): candidate is ScanFindingCandidate => candidate !== null);
 
+    if (record.kind !== "series_volume") return candidates;
+    return candidates.map((candidate) => ({
+      candidate,
+      volume: resolveSeriesFromNames(candidate.title, candidate.relativePath.replace(/\.[^.]+$/u, "")),
+    })).sort((left, right) => compareSeriesVolumes(left.volume, right.volume)
+      || left.candidate.relativePath.localeCompare(right.candidate.relativePath))
+      .map(({ candidate }) => candidate);
+  }
+
+  private proposeAction(
+    record: ScanFindingRecord,
+    candidates: readonly ScanFindingCandidate[],
+    series: SeriesContext,
+  ): ScanProposedAction {
     if (record.kind === "exact_duplicate" && record.evidence.kind === "exact_duplicate") {
       const survivorId = record.evidence.survivorInventoryId;
       const victims = candidates.filter((candidate) => candidate.inventoryId !== survivorId);
@@ -855,7 +840,7 @@ function describeBatch(
   }
   const parts = [`已处理 ${counts.applied} 条${label}`];
   if (counts.skipped > 0) parts.push(`跳过 ${counts.skipped} 条（需要单独确认或先导入）`);
-  if (counts.failed > 0) parts.push(`${counts.failed} 条因文件已变化未执行`);
+  if (counts.failed > 0) parts.push(`${counts.failed} 条未完成，请重新扫描后查看剩余项`);
   return `${parts.join("，")}。`;
 }
 

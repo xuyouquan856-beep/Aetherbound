@@ -165,6 +165,15 @@ export class BookPreparationJobRepository {
     return result.changes;
   }
 
+  requeueMissingCache(bookId: string, sourceRevision: string, now: string): BookPreparationJob {
+    this.db.prepare(`
+      UPDATE book_preparation_jobs
+      SET state = 'queued', updated_at = ?, started_at = NULL, completed_at = NULL
+      WHERE book_id = ? AND source_revision = ? AND state = 'ready'
+    `).run(now, bookId, sourceRevision);
+    return this.requireMatchingRevision(bookId, sourceRevision);
+  }
+
   retry(bookId: string, sourceRevision: string, now: string): BookPreparationJob {
     return this.db.transaction(() => {
       const existing = this.requireMatchingRevision(bookId, sourceRevision);

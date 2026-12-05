@@ -1,5 +1,6 @@
 import { FolderPlus, Plus, X } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { LibraryDialog } from "../shell/LibraryDialog.js";
 import type {
   CollectionDetails,
   CollectionMembership,
@@ -27,7 +28,6 @@ export function AddToCollectionsDialog({
   onCancel,
   onDone,
 }: Props) {
-  const nameInputRef = useRef<HTMLInputElement>(null);
   const [memberships, setMemberships] = useState<CollectionMembership[] | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [newName, setNewName] = useState("");
@@ -40,19 +40,10 @@ export function AddToCollectionsDialog({
     onGetMemberships(bookIds)
       .then((value) => current && setMemberships(value))
       .catch(() => current && setError("无法读取现有珍藏关系，请稍后重试。"));
-    nameInputRef.current?.focus();
     return () => {
       current = false;
     };
   }, [bookIds, onGetMemberships]);
-
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !disabled) onCancel();
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [disabled, onCancel]);
 
   const membershipByCollection = useMemo(() => new Map(
     (memberships ?? []).map((membership) => [membership.collectionId, membership.bookIds]),
@@ -107,12 +98,11 @@ export function AddToCollectionsDialog({
   }
 
   return (
-    <div className="modal-backdrop" role="presentation">
-      <section
+      <LibraryDialog
         className="collection-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-to-collections-title"
+        labelledBy="add-to-collections-title"
+        onDismiss={onCancel}
+        dismissible={!disabled}
       >
         <header className="collection-dialog__header">
           <div>
@@ -134,7 +124,7 @@ export function AddToCollectionsDialog({
             <label htmlFor="new-collection-name">新珍藏名称</label>
             <div>
               <input
-                ref={nameInputRef}
+                data-dialog-focus
                 id="new-collection-name"
                 value={newName}
                 maxLength={80}
@@ -194,7 +184,6 @@ export function AddToCollectionsDialog({
             {working ? "正在加入" : "加入所选珍藏"}
           </button>
         </footer>
-      </section>
-    </div>
+      </LibraryDialog>
   );
 }

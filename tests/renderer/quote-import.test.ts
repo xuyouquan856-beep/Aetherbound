@@ -1,7 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { parseQuoteImport } from "../../src/renderer/src/features/quotes/quote-transfer.js";
+import { formatQuoteExport, parseQuoteImport } from "../../src/renderer/src/features/quotes/quote-transfer.js";
 
 describe("quote import", () => {
+  it.each([0, 2000, 2001, 10000])("round-trips a %i-character note without truncation", length => {
+    const note = "字".repeat(length);
+    const json = formatQuoteExport([{ kind: "quote", text: "extracted", note, author: null, bookTitle: "",
+      excerpt: "", sourceUrl: "", color: "cyan", enabled: true }]);
+    const result = parseQuoteImport(json, []);
+    expect(result.skipped).toBe(0);
+    expect(result.items[0]?.note).toHaveLength(length);
+    expect(result.items[0]?.note).toBe(note);
+  });
+
+  it("retains record kind and skips fields that exceed the shared storage limit", () => {
+    const note = "  内容\n\n";
+    const result = parseQuoteImport(JSON.stringify({ version: 1, items: [
+      { kind: "note", text: "原文", note, bookTitle: "题".repeat(220) },
+      { kind: "bookmark", text: "", note: "章末" },
+      { kind: "quote", text: "oversized", note: "字".repeat(100_001) },
+    ] }), []);
+    expect(result.skipped).toBe(1);
+    expect(result.items).toEqual([
+      expect.objectContaining({ kind: "note", text: "原文", note, bookTitle: "题".repeat(220), enabled: false }),
+      expect.objectContaining({ kind: "bookmark", text: "", note: "章末", enabled: false }),
+    ]);
+  });
   it("accepts preview exports and skips duplicate text", () => {
     const result = parseQuoteImport(JSON.stringify({ version: 1, items: [
       { text: "  A line  ", author: "A", work: "Book", excerpt: "Short", url: "https://example.org/source", enabled: true, extra: "ignored" },

@@ -1,8 +1,10 @@
-import { MagnifyingGlass } from "@phosphor-icons/react";
-import { useState, useCallback, useMemo, useRef, type ReactNode } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect, type ReactNode } from "react";
+import type { ReaderExtrasApi, IndexOverview } from "../../../../shared/reader-extras.js";
 import type { BookSummary, FulltextSearchResult } from "../../../../shared/contracts.js";
 
 type Props = {
+  active?: boolean;
+  extras?: ReaderExtrasApi;
   books?: BookSummary[];
   onSearch(query: string, offset?: number): Promise<FulltextSearchResult[]>;
   onOpenBook(bookId: string): void;
@@ -25,7 +27,24 @@ function renderHighlightedSnippet(snippet: string, keyword: string): ReactNode {
   );
 }
 
-export function FulltextSearchPage({ books = [], onSearch, onOpenBook, onOpenResult }: Props) {
+export function FulltextSearchPage({ active = true, books = [], extras, onSearch, onOpenBook, onOpenResult }: Props) {
+  const [overview, setOverview] = useState<IndexOverview | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    if (!extras || !active) return;
+    let current = true;
+    let pending = false;
+    const refresh = async () => {
+      if (pending || document.visibilityState === "hidden") return;
+      pending = true;
+      try { const value = await extras.indexOverview(); if (current) setOverview(value); }
+      catch { if (current) setOverview(null); }
+      finally { pending = false; }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => { current = false; clearInterval(timer); };
+  }, [extras, active]);
   const pageSize = 20;
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
@@ -35,6 +54,7 @@ export function FulltextSearchPage({ books = [], onSearch, onOpenBook, onOpenRes
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
   const requestId = useRef(0);
+  useEffect(() => () => { requestId.current++; }, []);
   const bookById = useMemo(() => new Map(books.map((book) => [book.id, book])), [books]);
 
   const handleSearch = useCallback(async () => {
@@ -80,11 +100,20 @@ export function FulltextSearchPage({ books = [], onSearch, onOpenBook, onOpenRes
   }, [hasMore, onSearch, results.length, searching, submittedQuery]);
 
   return (
-    <main className="page fulltext-search-page">
+    <section className="page fulltext-search-page" aria-labelledby="fulltext-title">
       <header className="page-header">
-        <MagnifyingGlass size={24} />
-        <h1>全文搜索</h1>
+        <div className="library-page-title"><span className="library-page-index">06</span><h1 id="fulltext-title">全库搜索</h1><span className="library-page-rule" /></div>
       </header>
+      <p>搜索所有已索引书籍的正文，点击结果回到原文。</p>
+      {overview && <div className="search-index-status" role="status">
+        <span>已索引 {overview.ready} / {overview.total} 本 · 待准备 {overview.pending} 本 · 失败 {overview.error} 本</span>
+        {(overview.pending > 0 || overview.error > 0) && <button type="button" className="button" disabled={retrying} onClick={async () => {
+          setRetrying(true);
+          try { await extras?.retryIndex(); setOverview(await extras!.indexOverview()); }
+          catch { setError("索引暂时无法重试，请稍后再试。"); }
+          finally { setRetrying(false); }
+        }}>重试未完成的索引</button>}
+      </div>}
 
       <div className="search-bar-row">
         <input
@@ -93,6 +122,7 @@ export function FulltextSearchPage({ books = [], onSearch, onOpenBook, onOpenRes
           placeholder="搜索正文内容..."
           aria-label="全文搜索关键词"
           value={query}
+          maxLength={200}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && handleSearch()}
         />
@@ -141,7 +171,7 @@ export function FulltextSearchPage({ books = [], onSearch, onOpenBook, onOpenRes
       {hasMore && <button className="button" type="button" onClick={loadMore} disabled={searching}>
         {searching ? "加载中..." : "加载更多结果"}
       </button>}
-    </main>
+    </section>
   );
 }
 

@@ -1,5 +1,6 @@
 import { Trash, X } from "@phosphor-icons/react";
 import { useState } from "react";
+import { LibraryDialog } from "../shell/LibraryDialog.js";
 
 type Props = {
   count: number;
@@ -11,13 +12,12 @@ type Props = {
 export function RemoveBooksDialog({ count, busy, onCancel, onConfirm }: Props) {
   const [deleteOriginal, setDeleteOriginal] = useState(false);
   return (
-    <div className="modal-backdrop" role="presentation">
-      <section
+      <LibraryDialog
         className="confirmation-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="remove-books-title"
-        aria-describedby="remove-books-detail"
+        labelledBy="remove-books-title"
+        describedBy="remove-books-detail"
+        onDismiss={onCancel}
+        dismissible={!busy}
       >
         <div className="confirmation-dialog__icon" aria-hidden="true"><Trash size={22} weight="duotone" /></div>
         <div className="confirmation-dialog__copy">
@@ -30,14 +30,13 @@ export function RemoveBooksDialog({ count, busy, onCancel, onConfirm }: Props) {
           <span>同时删除原始文件（移入系统回收站）</span>
         </label>
         <div className="confirmation-dialog__actions">
-          <button className="button" type="button" onClick={onCancel} disabled={busy}>
+          <button data-dialog-focus className="button" type="button" onClick={onCancel} disabled={busy}>
             <X size={17} />取消
           </button>
           <button className="button button--danger" type="button" onClick={() => onConfirm(deleteOriginal)} disabled={busy}>
             <Trash size={17} />{busy ? "正在移出" : "确认移出"}
           </button>
         </div>
-      </section>
-    </div>
+      </LibraryDialog>
   );
 }

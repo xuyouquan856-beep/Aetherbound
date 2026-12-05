@@ -146,7 +146,8 @@ test("cold and warm EPUB open remain flash-free within their performance budgets
     const samples: number[] = [];
     for (let index = 0; index < 5; index += 1) {
       await page.evaluate(() => {
-        const state = { startedAt: performance.now(), elapsed: null as number | null };
+        const state = { startedAt: 0, elapsed: null as number | null };
+        document.addEventListener("pointerdown", () => { state.startedAt = performance.now(); }, { capture: true, once: true });
         Object.assign(window, { __readerWarmProbe: state });
         const observer = new MutationObserver(() => {
           const stage = document.querySelector("[data-reader-phase]");

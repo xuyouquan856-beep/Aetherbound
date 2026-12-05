@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { ReaderError } from "../../shared/errors.js";
 import {
-  ReadingRecordSchema, SaveReadingRecordSchema,
+  ReadingRecordSchema, SaveReadingRecordSchema, compareAnnotationVersions,
   type ListReadingRecords, type ReadingRecord, type SaveReadingRecord,
 } from "../../shared/reading-records.js";
 
@@ -28,10 +28,33 @@ function toRecord(row: RecordRow): ReadingRecord {
   });
 }
 
+function endpointKey(json: string | null) {
+  if (!json) return "";
+  const location = JSON.parse(json);
+  return JSON.stringify({ format: location.format, sourceRevision: location.sourceRevision, primary: location.primary });
+}
+
 export class ReadingRecordsService {
   constructor(private readonly db: Database.Database, private readonly now: () => Date = () => new Date()) {}
 
+  get(id: string): ReadingRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM reading_records WHERE id=?").get(id) as RecordRow | undefined;
+    return row ? toRecord(row) : undefined;
+  }
+
   list(filter: ListReadingRecords = {}): ReadingRecord[] {
+    if ("relatedText" in filter) {
+      return (this.db.prepare(`SELECT * FROM reading_records
+        WHERE kind IN ('note', 'highlight', 'quote')
+          AND (book_id = @bookId OR book_id IN (
+            SELECT member.book_id FROM collection_books AS origin
+            JOIN collection_books AS member ON member.collection_id = origin.collection_id
+            WHERE origin.book_id = @bookId
+          ))
+          AND (instr(lower(text), lower(@relatedText)) > 0 OR instr(lower(note), lower(@relatedText)) > 0)
+        ORDER BY (book_id = @bookId) DESC, updated_at DESC, id DESC LIMIT 12`)
+        .all(filter) as RecordRow[]).map(toRecord);
+    }
     const conditions: string[] = [];
     const values: string[] = [];
     if (filter.bookId) { conditions.push("book_id = ?"); values.push(filter.bookId); }
@@ -44,6 +67,13 @@ export class ReadingRecordsService {
   save(value: SaveReadingRecord): ReadingRecord {
     const input = SaveReadingRecordSchema.parse(value);
     return this.db.transaction(() => {
+      let id = input.id;
+      let existing = id ? this.db.prepare("SELECT * FROM reading_records WHERE id=?").get(id) as RecordRow | undefined : undefined;
+      if (id && !existing) throw new ReaderError("INVALID_REQUEST", "Record does not exist.");
+      const locationJson = input.location ? JSON.stringify(input.location) : null;
+      const endLocationJson = input.endLocation ? JSON.stringify(input.endLocation) : null;
+      const keepsStoredLocation = existing?.book_id === input.bookId
+        && existing.location_json === locationJson && existing.end_location_json === endLocationJson;
       let title = input.bookTitle;
       let author = input.author;
       if (input.bookId) {
@@ -55,6 +85,8 @@ export class ReadingRecordsService {
         for (const location of [input.location, input.endLocation]) {
           if (!location) continue;
           if (location.format !== book.format) throw new ReaderError("INVALID_REQUEST", "Record location format does not match the book.");
+          // Metadata edits can keep an existing anchor to an old edition.
+          if (keepsStoredLocation) continue;
           const source = this.db.prepare("SELECT 1 FROM book_sources WHERE book_id=? AND source_revision=?")
             .get(input.bookId, location.sourceRevision);
           if (!source) throw new ReaderError("SOURCE_CHANGED", "Record location refers to a different source revision.");
@@ -64,24 +96,30 @@ export class ReadingRecordsService {
         || input.endLocation.sourceRevision !== input.location.sourceRevision)) {
         throw new ReaderError("INVALID_REQUEST", "Record range endpoints must share a source.");
       }
-      const locationJson = input.location ? JSON.stringify(input.location) : null;
       const locationKey = input.location ? JSON.stringify({
         format: input.location.format,
         sourceRevision: input.location.sourceRevision,
         primary: input.location.primary,
       }) : null;
-      const endLocationJson = input.endLocation ? JSON.stringify(input.endLocation) : null;
-      let id = input.id;
-      let existing = id ? this.db.prepare("SELECT * FROM reading_records WHERE id=?").get(id) as RecordRow | undefined : undefined;
-      if (id && !existing) throw new ReaderError("INVALID_REQUEST", "Record does not exist.");
       if (!existing && input.bookId && input.kind === "bookmark" && locationKey) {
         existing = this.db.prepare("SELECT * FROM reading_records WHERE kind='bookmark' AND book_id=? AND location_key=?")
           .get(input.bookId, locationKey) as RecordRow | undefined;
+        if (existing) return toRecord(existing);
       }
       if (!existing && input.bookId && input.kind === "quote") {
-        existing = this.db.prepare("SELECT * FROM reading_records WHERE kind='quote' AND book_id=? AND text=? AND COALESCE(location_json,'')=COALESCE(?,'')")
-          .get(input.bookId, input.text, locationJson) as RecordRow | undefined;
+        existing = (this.db.prepare("SELECT * FROM reading_records WHERE kind='quote' AND book_id=? AND text=? AND COALESCE(location_key,'')=COALESCE(?,'') ORDER BY updated_at DESC,id DESC")
+          .all(input.bookId, input.text, locationKey) as RecordRow[]).find(row=>endpointKey(row.end_location_json)===endpointKey(endLocationJson));
+        if (existing) return toRecord(existing);
       }
+      if (!existing && input.bookId && locationKey && (input.kind === "highlight" || input.kind === "note")) {
+        existing = (this.db.prepare(`SELECT * FROM reading_records WHERE book_id=? AND location_key=? AND text=?
+          AND kind IN ('highlight','note')`)
+          .all(input.bookId, locationKey, input.text) as RecordRow[])
+          .filter(row => endpointKey(row.end_location_json) === endpointKey(endLocationJson))
+          .sort((a,b)=>compareAnnotationVersions({id:a.id,note:a.note,updatedAt:a.updated_at},{id:b.id,note:b.note,updatedAt:b.updated_at}))[0];
+        if (existing && input.kind === "highlight" && !input.note.trim()) input.note = existing.note;
+      }
+      if (input.kind === "highlight" || input.kind === "note") input.kind = input.note.trim() ? "note" : "highlight";
       id = existing?.id ?? id ?? randomUUID();
       const excerpt = value.excerpt ?? existing?.excerpt ?? "";
       const sourceUrl = value.sourceUrl ?? existing?.source_url ?? "";
@@ -106,7 +144,15 @@ export class ReadingRecordsService {
     })();
   }
 
-  remove({ id }: { id: string }): void {
-    this.db.prepare("DELETE FROM reading_records WHERE id=?").run(id);
+  remove({ id, includeAnchorGroup = false }: { id: string; includeAnchorGroup?: boolean }): void {
+    this.db.transaction(()=>{
+      const row = this.db.prepare("SELECT * FROM reading_records WHERE id=?").get(id) as RecordRow | undefined;
+      const remove = this.db.prepare("DELETE FROM reading_records WHERE id=?");
+      if (!row) return;
+      if (!includeAnchorGroup || !row.book_id || !row.location_key || (row.kind!=="highlight"&&row.kind!=="note")) { remove.run(id); return; }
+      const members = this.db.prepare("SELECT * FROM reading_records WHERE book_id IS ? AND location_key=? AND text=? AND kind IN ('highlight','note')")
+        .all(row.book_id,row.location_key,row.text) as RecordRow[];
+      for (const member of members) if(endpointKey(member.end_location_json)===endpointKey(row.end_location_json)) remove.run(member.id);
+    })();
   }
 }

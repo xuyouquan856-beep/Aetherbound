@@ -9,6 +9,7 @@ export const ReaderErrorCodes = [
   "INVALID_REQUEST",
   "DATABASE_ERROR",
   "INVALID_PACKAGE",
+  "READ_TIMEOUT",
   "RESOURCE_BLOCKED",
   "ARCHIVE_LIMIT",
   "SOURCE_CHANGED",
@@ -18,6 +19,8 @@ export const ReaderErrorCodes = [
   "CANCELLED",
   "INTERNAL_ERROR",
   "TOOL_NOT_REGISTERED",
+  "OBSIDIAN_UNAVAILABLE",
+  "OBSIDIAN_NOTE_TOO_LONG",
 ];
 
 export type ReaderErrorCode = (typeof ReaderErrorCodes)[number];

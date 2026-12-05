@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/renderer/src/app/App.js";
 import {
@@ -12,6 +12,8 @@ import {
   type TxtBookSummary,
 } from "../../src/shared/contracts.js";
 import { createScanApiStub } from "./scan-api-stub.js";
+import type { ReadingRecord } from "../../src/shared/reading-records.js";
+import type { ExternalOpenEvent } from "../../src/shared/external-open.js";
 
 const availableBook: TxtBookSummary = {
   coverUrl: null,
@@ -142,6 +144,21 @@ function createApi(initialBooks: BookSummary[] = []) {
 afterEach(cleanup);
 
 describe("Aetherbound App Shell and Library Views", () => {
+  it("opens a book supplied by Windows before the library finishes loading", async () => {
+    const api = createApi();
+    let finishLoading!: (books: BookSummary[]) => void;
+    api.library.list = vi.fn(() => new Promise<BookSummary[]>(resolve => { finishLoading = resolve; }));
+    let receive!: (event: ExternalOpenEvent) => void;
+    api.app.onExternalOpen = vi.fn(listener => { receive = listener; return () => undefined; });
+    render(<App api={api} />);
+
+    await waitFor(() => expect(api.app.onExternalOpen).toHaveBeenCalledOnce());
+    act(() => receive({ kind: "book", book: availableBook }));
+    expect(api.reader.open).not.toHaveBeenCalled();
+    await act(async () => finishLoading([]));
+    await waitFor(() => expect(api.reader.open).toHaveBeenCalledWith(availableBook.id));
+  });
+
   it("renders fixed sidebar navigation with approved brand image and page aria-current", async () => {
     render(<App api={createApi([availableBook, secondBook])} />);
 
@@ -283,6 +300,47 @@ describe("Aetherbound App Shell and Library Views", () => {
     expect(scroller.scrollTop).toBe(350);
   });
 
+  it("keeps a quote target for the new book while the previous reader is suspended", async () => {
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+    const api = createApi([availableBook, secondBook]);
+    const second = txtDetails(secondBook);
+    second.chapters.push({ id: "chapter-2", title: "第二章", index: 1, startOffset: 12, endOffset: 24 });
+    let releaseOpen!: (details: TxtBookDetails) => void;
+    const pending = new Promise<TxtBookDetails>(resolve => { releaseOpen = resolve; });
+    api.reader.open = vi.fn(async id => id === secondBook.id ? pending : txtDetails());
+    const quote: ReadingRecord = {
+      id: "216b9027-2b9e-4b0d-b416-977c5e7cd813",
+      kind: "quote",
+      bookId: secondBook.id,
+      bookTitle: secondBook.title,
+      author: secondBook.author,
+      text: "第二章里的句子",
+      note: "", excerpt: "", sourceUrl: "", color: "cyan", enabled: false, pinned: false,
+      createdAt: secondBook.addedAt, updatedAt: secondBook.updatedAt,
+      location: {
+        locatorVersion: 1, format: "txt", sourceRevision: second.sourceRevision,
+        primary: { kind: "txt", chapterId: "chapter-2", characterOffset: 0 },
+        progression: { resource: 0, total: 0.5 }, text: { exact: "第二章", prefix: "", suffix: "" },
+      },
+    };
+    api.records = { list: vi.fn(async () => [quote]), save: vi.fn(), remove: vi.fn() };
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "全部书籍" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开《长夜书》" }));
+    await waitFor(() => expect(document.querySelector("[data-reader-phase]")).toHaveAttribute("data-reader-phase", "presenting"));
+    fireEvent.transitionEnd(screen.getByTestId("reader-transition-reader"), { propertyName: "opacity" });
+    await waitFor(() => expect(document.querySelector("[data-reader-phase]")).toHaveAttribute("data-reader-phase", "active"));
+    fireEvent.keyDown(window, { code: "Escape" });
+    await waitFor(() => expect(document.querySelector("[data-reader-phase]")).toHaveAttribute("data-reader-phase", "suspended"));
+
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    fireEvent.click(screen.getByRole("button", { name: /语句库/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "跳转原文" }));
+    await waitFor(() => expect(api.reader.open).toHaveBeenCalledWith(secondBook.id));
+    await act(async () => releaseOpen(second));
+    await waitFor(() => expect(api.reader.getChapter).toHaveBeenCalledWith(secondBook.id, "chapter-2"));
+  });
+
   it("keeps loaded shelf batches and scroll depth across page switches", async () => {
     const manyBooks = Array.from({ length: 170 }, (_, index) => ({
       ...availableBook,
@@ -314,7 +372,7 @@ describe("Aetherbound App Shell and Library Views", () => {
     api.library.importFiles = importFiles;
     render(<App api={api} />);
 
-    const importTrigger = await screen.findByRole("button", { name: /导入/ });
+    const importTrigger = await screen.findByRole("button", { name: "导入" });
     fireEvent.click(importTrigger);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "导入书籍文件" }));

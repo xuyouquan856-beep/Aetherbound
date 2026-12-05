@@ -22,6 +22,22 @@
 }
 
 [data-theme="paper"] { color-scheme: light; }
+[data-theme="library"] {
+  color-scheme: dark;
+  --paper: #08152b;
+  --surface: #102744;
+  --surface-strong: #152f50;
+  --ink: #edf7ff;
+  --ink-muted: #a9c2d9;
+  --accent: #d8edff;
+  --accent-hover: #ffffff;
+  --accent-on: #10213a;
+  --line: rgb(159 204 235 / 24%);
+  --line-strong: rgb(159 204 235 / 44%);
+  --danger: #ffb5ab;
+  --shadow: 0 18px 45px rgb(0 6 20 / 40%);
+  --focus: 0 0 0 3px rgb(216 237 255 / 30%);
+}
 [data-theme="night"] {
   color-scheme: dark;
   --accent: #63b9a4;

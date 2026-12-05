@@ -112,6 +112,42 @@ describe("AllBooksView organization controls", () => {
     await waitFor(() => expect(props.onRemove).toHaveBeenCalledWith(["book-1"], true));
   });
 
+  it("starts removal confirmation on Cancel and restores shelf focus on Escape", () => {
+    const props = renderView();
+    fireEvent.click(screen.getByRole("button", { name: "编辑书架" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择《长夜书》" }));
+    const trigger = screen.getByRole("button", { name: "移出书架" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const cancel = screen.getByRole("button", { name: /^取消$/ });
+    expect(cancel).toHaveFocus();
+    fireEvent(cancel.closest("dialog")!, new Event("cancel", { cancelable: true }));
+    expect(screen.queryByRole("dialog", { name: "确认移出书架" })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(props.onRemove).not.toHaveBeenCalled();
+  });
+
+  it("resets deletion consent when reopening a confirmation before its exit animation ends", async () => {
+    const animate = vi.fn(() => ({ finished: new Promise<void>(() => undefined), cancel: vi.fn() }));
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    try {
+      const props = renderView();
+      fireEvent.click(screen.getByRole("button", { name: "编辑书架" }));
+      fireEvent.click(screen.getByRole("button", { name: "选择《长夜书》" }));
+      fireEvent.click(screen.getByRole("button", { name: "移出书架" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: /同时删除原始文件/ }));
+      fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      fireEvent.click(screen.getByRole("button", { name: "移出书架" }));
+      expect(screen.getByRole("checkbox", { name: /同时删除原始文件/ })).not.toBeChecked();
+      fireEvent.click(screen.getByRole("button", { name: "确认移出" }));
+      await waitFor(() => expect(props.onRemove).toHaveBeenCalledWith(["book-1"]));
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "animate", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
   it("opens the unorganized series review from the bookshelf", () => {
     const onNavigateUnorganized = vi.fn();
     renderView({ onNavigateUnorganized });

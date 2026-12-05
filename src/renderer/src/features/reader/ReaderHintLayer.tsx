@@ -1,4 +1,6 @@
 type Props = {
+  readingSeconds?: number;
+  remainingMinutes?: number;
   chapter: string;
   progression?: number;
   onPrevious(): void;
@@ -6,9 +8,12 @@ type Props = {
   onSeekProgression?(ratio: number): void;
   blocked?: boolean;
   historyHint?: string;
+  stepWithPageTurns?: boolean;
 };
 
 export function ReaderHintLayer({
+  readingSeconds,
+  remainingMinutes,
   chapter,
   progression,
   onPrevious,
@@ -16,6 +21,7 @@ export function ReaderHintLayer({
   onSeekProgression,
   blocked = false,
   historyHint,
+  stepWithPageTurns = false,
 }: Props) {
   const clampedProgression = typeof progression === "number"
     ? Math.max(0, Math.min(1, progression))
@@ -23,6 +29,7 @@ export function ReaderHintLayer({
   const progress = clampedProgression !== null
     ? `${Math.round(clampedProgression * 100)}%`
     : "计算中";
+  const interactive = !blocked && Boolean(onSeekProgression);
 
   return (
     <div className="reader-hints" data-testid="reader-hints" aria-live="off">
@@ -31,12 +38,43 @@ export function ReaderHintLayer({
         <span>{progress}</span>
       </div>
       {historyHint && <span className="reader-history-hint">{historyHint}</span>}
+      {readingSeconds !== undefined && <span className="reader-runtime-status">本次 {Math.floor(readingSeconds / 60)} 分钟{remainingMinutes !== undefined ? ` · 全书剩余约 ${remainingMinutes} 分钟（估算）` : ""}</span>}
       {clampedProgression !== null && (
         <div
           className="reader-hints__progress"
-          data-interactive={!blocked && !!onSeekProgression ? "true" : undefined}
-          title={!blocked && onSeekProgression ? "点击跳转阅读进度" : undefined}
-          aria-hidden="true"
+          data-interactive={interactive ? "true" : undefined}
+          role={interactive ? "slider" : undefined}
+          tabIndex={interactive ? 0 : undefined}
+          aria-label={interactive ? "跳转阅读进度" : undefined}
+          aria-valuemin={interactive ? 0 : undefined}
+          aria-valuemax={interactive ? 100 : undefined}
+          aria-valuenow={interactive ? Math.round(clampedProgression * 100) : undefined}
+          aria-hidden={interactive ? undefined : true}
+          onKeyDown={(event) => {
+            if (!interactive || event.nativeEvent.isComposing) return;
+            if (stepWithPageTurns && !event.shiftKey) {
+              const back = event.key === "ArrowLeft" || event.key === "ArrowDown";
+              const forward = event.key === "ArrowRight" || event.key === "ArrowUp";
+              if (back || forward) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (back) onPrevious();
+                else onNext();
+                return;
+              }
+            }
+            const step = event.shiftKey ? 0.05 : 0.01;
+            const next = {
+              ArrowLeft: clampedProgression - step, ArrowDown: clampedProgression - step,
+              ArrowRight: clampedProgression + step, ArrowUp: clampedProgression + step,
+              PageDown: clampedProgression - 0.1, PageUp: clampedProgression + 0.1,
+              Home: 0, End: 1,
+            }[event.key];
+            if (typeof next !== "number") return;
+            event.preventDefault();
+            event.stopPropagation();
+            onSeekProgression?.(Math.max(0, Math.min(1, next)));
+          }}
           onClick={(event) => {
             if (blocked || !onSeekProgression) return;
             const rect = event.currentTarget.getBoundingClientRect();

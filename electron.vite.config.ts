@@ -3,7 +3,13 @@ import { defineConfig, externalizeDepsPlugin } from "electron-vite";
 import { resolve } from "node:path";
 
 export default defineConfig({
-  main: { plugins: [externalizeDepsPlugin()] },
+  main: {
+    plugins: [externalizeDepsPlugin()],
+    build: { rollupOptions: { input: {
+      index: resolve("src/main/index.ts"),
+      "backup-task": resolve("src/main/backup-task.ts"),
+    } } },
+  },
   preload: {
     plugins: [externalizeDepsPlugin({ exclude: ["zod"] })],
     build: {

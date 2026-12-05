@@ -22,3 +22,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
+      - name: Verify reader continuity and file safety
+        run: pnpm exec playwright test tests/e2e/removal-with-original.e2e.ts tests/e2e/txt-continuity.e2e.ts tests/e2e/library-backup.e2e.ts tests/e2e/txt-encoding.e2e.ts
+      - name: Verify library commands
+        run: pnpm exec playwright test tests/e2e/command-palette.e2e.ts
+      - name: Verify library and reader visual consistency
+        run: >-
+          pnpm exec playwright test
+          tests/e2e/library-dialogs.e2e.ts
+          tests/e2e/import-notices.e2e.ts
+          tests/e2e/sidebar-motto.e2e.ts
+          tests/e2e/ui-migration.e2e.ts
+          tests/e2e/reader-image-gallery.e2e.ts
+          tests/e2e/reader-layout.e2e.ts
+      - name: Verify external open workflows
+        run: pnpm exec playwright test tests/e2e/external-open.e2e.ts

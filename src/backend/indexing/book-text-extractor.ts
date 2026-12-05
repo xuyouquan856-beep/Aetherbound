@@ -4,6 +4,7 @@ import { EpubBookFormatAdapter } from "../../formats/epub/adapter.js";
 import { openTxt } from "../../formats/txt/adapter.js";
 import { ReaderError } from "../../shared/errors.js";
 import type { TextUnit } from "../indexing/text-indexer.js";
+import { SettingsRepository } from "../storage/settings-repository.js";
 
 const SEGMENT_SIZE = 8192;
 
@@ -21,21 +22,24 @@ function* splitText(startIdx: number, text: string): Generator<TextUnit> {
 export function createBookTextExtractor(
   db: Database.Database,
   resolvePreparedPath: (bookId: string, sourceRevision: string) => string | null = () => null,
-): (bookId: string) => AsyncIterable<TextUnit> {
-  return async function* (bookId: string): AsyncIterable<TextUnit> {
-    const sources = db.prepare(
-      "SELECT bs.source_path, b.format, bs.source_revision FROM book_sources bs JOIN books b ON b.id = bs.book_id WHERE bs.book_id = ? AND bs.availability_status = 'available' ORDER BY bs.source_path"
-    ).all(bookId) as { source_path: string; format: string; source_revision: string }[];
+): (bookId: string, revision?: string) => AsyncIterable<TextUnit> {
+  return async function* (bookId: string, revision?: string): AsyncIterable<TextUnit> {
+    const source = db.prepare(
+      `SELECT bs.source_path, b.format, bs.source_revision FROM book_sources bs
+       JOIN books b ON b.id = bs.book_id
+       WHERE bs.book_id = ? AND bs.availability_status = 'available'
+         AND (? IS NULL OR bs.source_revision = ?)
+       ORDER BY bs.verified_at DESC, bs.id ASC LIMIT 1`,
+    ).get(bookId, revision ?? null, revision ?? null) as { source_path: string; format: string; source_revision: string } | undefined;
 
-    if (sources.length === 0) {
+    if (!source) {
       throw new ReaderError("FILE_NOT_READABLE", "No available source for indexing");
     }
 
-    const source = sources[0];
     const { source_path: path, format, source_revision: sourceRevision } = source;
 
     if (format === "txt") {
-      const document = await openTxt(path, sourceRevision);
+      const document = await openTxt(path, sourceRevision, new SettingsRepository(db).getTxtEncoding(sourceRevision));
       let idx = 0;
       for (const para of document.text.split(/\n{2,}/)) {
         const trimmed = para.trim();

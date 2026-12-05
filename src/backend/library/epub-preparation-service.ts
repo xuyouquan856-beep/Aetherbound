@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type Database from "better-sqlite3";
 import {
   PublicationViewSchema,
+  OpaqueBookIdSchema,
   type BookSummary,
   type PublicationView,
 } from "../../shared/contracts.js";
@@ -39,6 +41,8 @@ export type CoverThumbnailer = (
  * was lossless PNG at 480x640 and averaged 470 KB; see the constants below.
  */
 export const COVER_THUMBNAIL_FILE = "cover-thumb-v2";
+
+const CacheFormatMarker = "prepared-epub-v4";
 
 /**
  * Sized for the largest place a cover is painted: a comfortable-mode grid tile
@@ -96,11 +100,20 @@ export class EpubPreparationService {
     };
   }
 
+  isCacheCurrent(bookId: string, sourceRevision: string): boolean {
+    if (![bookId, sourceRevision].every(value => OpaqueBookIdSchema.safeParse(value).success)) return false;
+    const dir = join(this.dataRoot, "publications", bookId, sourceRevision);
+    return existsSync(join(dir, CacheFormatMarker)) && existsSync(join(dir, "book.epub"));
+  }
+
   async prepare(
     bookId: string,
     sourceRevision: string,
     signal?: AbortSignal,
   ): Promise<PrepareResult> {
+    if (![bookId, sourceRevision].every(value => OpaqueBookIdSchema.safeParse(value).success)) {
+      throw new ReaderError("INVALID_REQUEST", "Invalid publication identity.");
+    }
     const source = this.books.getSourceForBook(bookId);
     const book = this.books.getBook(bookId);
     if (!source || !book) {
@@ -128,6 +141,11 @@ export class EpubPreparationService {
     const finalDir = join(publicationsRoot, bookId, sourceRevision);
     let movedToFinal = false;
 
+    await mkdir(publicationsRoot, { recursive: true });
+    const rootFacts = await lstat(publicationsRoot);
+    if (!rootFacts.isDirectory() || rootFacts.isSymbolicLink()) {
+      throw new ReaderError("FILE_NOT_READABLE", "Invalid publication cache directory.");
+    }
     try {
       await mkdir(stagingDir, { recursive: true });
       const prepared = await this.runtime.prepareEpub(
@@ -169,6 +187,7 @@ export class EpubPreparationService {
         JSON.stringify(publication),
         "utf8",
       );
+      await writeFile(join(stagingDir, CacheFormatMarker), "");
       if (cover) {
         await writeFile(join(stagingDir, "cover"), cover.bytes);
         // Best effort: a failed thumbnail must never fail the import.
@@ -187,6 +206,10 @@ export class EpubPreparationService {
       }
 
       await mkdir(dirname(finalDir), { recursive: true });
+      const bookCache = await lstat(dirname(finalDir));
+      if (!bookCache.isDirectory() || bookCache.isSymbolicLink()) {
+        throw new ReaderError("FILE_NOT_READABLE", "Invalid book cache directory.");
+      }
       await rm(finalDir, { recursive: true, force: true });
       await rename(stagingDir, finalDir);
       movedToFinal = true;
@@ -223,14 +246,15 @@ export class EpubPreparationService {
         if (sourceUpdate.changes !== 1) {
           throw new ReaderError("SOURCE_CHANGED", "The source could not be committed.");
         }
-        this.db.prepare(
-          "UPDATE books SET title = ?, author = ?, updated_at = ? WHERE id = ?",
-        ).run(
+        this.books.updateExtractedMetadata(
+          bookId,
           publication.metadata.title,
           publication.metadata.author,
           now,
-          bookId,
         );
+        // A refreshed preparation may expose text lost by an older sanitizer
+        // while keeping the same source revision and saved reading anchors.
+        this.db.prepare("DELETE FROM book_index_state WHERE book_id=? AND source_revision=?").run(bookId, sourceRevision);
         return this.books.getBook(bookId);
       })();
       if (!committed) {

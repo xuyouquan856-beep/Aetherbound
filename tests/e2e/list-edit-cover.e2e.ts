@@ -21,7 +21,7 @@ test("list selection keeps its checkmark outside the book cover", async () => {
     }, bookPath);
     const page = await application.firstWindow();
     await page.waitForURL((url) => url.protocol === "reader-app:");
-    await page.getByRole("button", { name: "导入" }).click();
+    await page.getByRole("button", { name: "导入", exact: true }).click();
     await page.getByRole("menuitem", { name: "导入书籍文件" }).click();
     await expect(page.getByRole("status", { name: "书籍文件导入结果" })).toContainText("新加入 1");
     await page.getByRole("button", { name: "全部书籍" }).first().click();

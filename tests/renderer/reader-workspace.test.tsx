@@ -4,14 +4,28 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useReaderWorkspace } from "../../src/renderer/src/features/reader/useReaderWorkspace.js";
 import type { ReaderApi, ReadingLocationV1 } from "../../src/shared/contracts.js";
 
+import type { ReadingRecord } from "../../src/shared/reading-records.js";
+
 afterEach(cleanup);
+it("keeps navigation open when appearance opens, and closes each side independently", () => {
+  const { result } = setup();
+  act(() => result.current.setPanel("toc"));
+  act(() => result.current.setAppearanceOpen(true));
+  expect(result.current.panel).toBe("toc");
+  expect(result.current.appearanceOpen).toBe(true);
+  act(() => result.current.setPanel("bookmarks"));
+  expect(result.current.appearanceOpen).toBe(true);
+  act(() => result.current.setAppearanceOpen(false));
+  expect(result.current.panel).toBe("bookmarks");
+});
 const location: ReadingLocationV1 = { locatorVersion: 1, sourceRevision: "r", format: "txt", primary: { kind: "txt", chapterId: "c", characterOffset: 3 }, progression: { resource: .1 }, text: { exact: "星空", prefix: "", suffix: "" } };
-function setup(fail = false) {
+function setup(fail = false, initialRecords:ReadingRecord[] = []) {
   const save = vi.fn(async (input: object) => { if (fail) throw new Error("disk full"); return { ...input, id: "record", createdAt: "now", updatedAt: "now" }; });
-  const api = { records: { list: vi.fn(async () => []), save, remove: vi.fn() } } as unknown as ReaderApi;
+  const remove=vi.fn(async()=>undefined);
+  const api = { records: { list: vi.fn(async () => initialRecords), save, remove } } as unknown as ReaderApi;
   const navigate = vi.fn(); const clearSelection = vi.fn(); const setMarks = vi.fn();
   const result = renderHook(() => useReaderWorkspace({ api, book: { id: "b", title: "书", author: "作者" }, sourceRevision: "r", navigate, clearSelection, setMarks, search: async () => [], active: true }));
-  return { ...result, save, navigate, clearSelection };
+  return { ...result, save, remove, navigate, clearSelection };
 }
 it("saves the full selected quote and keeps source position", async () => {
   const { result, save, clearSelection } = setup();
@@ -62,4 +76,49 @@ it("collects long text without claiming it participates in home rotation", async
   await act(async () => { await result.current.saveSelection("quote"); });
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
   expect(result.current.notice).toContain("节选");
+});
+
+it("returns through consecutive TXT jumps in reverse order", async () => {
+  const { result, navigate } = setup();
+  const chapter = (id: string): ReadingLocationV1 => ({ ...location, primary: { kind: "txt", chapterId: id, characterOffset: 1 } });
+  const [a, b, c] = ["a", "b", "c"].map(chapter);
+  act(() => { result.current.onLocation(a); result.current.jump(b); });
+  act(() => { result.current.onLocation(b); result.current.jump(c); });
+  act(() => result.current.goBack());
+  expect(navigate).toHaveBeenLastCalledWith(b);
+  act(() => result.current.goBack());
+  expect(navigate).toHaveBeenLastCalledWith(a);
+  expect(result.current.returnLocation).toBeUndefined();
+});
+it("retries the failed text search with its own query", async () => {
+  const search = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValue([]);
+  const { result } = renderHook(() => useReaderWorkspace({ api: {} as ReaderApi,
+    book: { id: "b", title: "书", author: null }, sourceRevision: "r", navigate: vi.fn(),
+    clearSelection: vi.fn(), setMarks: vi.fn(), search, active: true }));
+  await act(() => result.current.search("星空"));
+  await act(async () => { result.current.recovery?.run(); });
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(search.mock.calls.map(args => args[0])).toEqual(["星空", "星空"]);
+  expect(result.current.searched).toBe(true);
+});
+
+
+it("keeps collected quotes when removing an entire visible legacy annotation group",async()=>{
+  const base:ReadingRecord={id:"current",kind:"note",bookId:"b",bookTitle:"书",author:"作者",text:"星空",note:"今天的想法",color:"cyan",location,enabled:false,pinned:false,excerpt:"",sourceUrl:"",createdAt:"now",updatedAt:"now",endLocation:null};
+  const old={...base,id:"old",note:"以前的想法"};
+  const quote={...base,id:"quote",kind:"quote" as const};
+  const {result,remove}=setup(false,[base,old,quote]);
+  await waitFor(()=>expect(result.current.records).toHaveLength(3));
+  await act(async()=>{await result.current.remove("current",true);});
+  expect(remove).toHaveBeenCalledWith({id:"current",includeAnchorGroup:true});
+  expect(result.current.records.map(record=>record.id)).toEqual(["quote"]);
+});
+
+it("consults and unregisters the editor's leave guard without bypassing it",()=>{
+  const {result}=setup();const proceed=vi.fn();const guard=vi.fn();
+  let unregister:()=>void;
+  act(()=>{unregister=result.current.registerLeaveGuard(guard);result.current.requestLeave(proceed);});
+  expect(guard).toHaveBeenCalledWith(proceed);expect(proceed).not.toHaveBeenCalled();
+  act(()=>{unregister();result.current.requestLeave(proceed);});
+  expect(proceed).toHaveBeenCalledOnce();
 });

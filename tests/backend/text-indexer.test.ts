@@ -77,6 +77,42 @@ describe("TextIndexer", () => {
     expect(state.state).toBe("error");
   });
 
+  it("hides the outdated index as soon as the source is replaced", async () => {
+    const indexer = new TextIndexer(db, mockExtractor);
+    await indexer.indexBook("b1");
+    db.exec("UPDATE book_sources SET source_revision = 'rev2' WHERE book_id = 'b1'");
+    expect(indexer.search("hello")).toEqual([]);
+    expect(indexer.search("he")).toEqual([]);
+  });
+
+  it("rebuilds the newest revision when a replacement is enqueued during extraction", async () => {
+    let release!: () => void;
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    const oldExtraction = new Promise<void>(resolve => { release = resolve; });
+    let calls = 0;
+    const indexer = new TextIndexer(db, async function* () {
+      if (calls++ === 0) {
+        signalStarted();
+        await oldExtraction;
+        yield { unitIndex: 0, content: "outdated text", charCount: 13 };
+        return;
+      }
+      yield { unitIndex: 0, content: "current text", charCount: 12 };
+    });
+    indexer.enqueue("b1");
+    await started;
+    db.exec("UPDATE book_sources SET source_revision = 'rev2' WHERE book_id = 'b1'");
+    indexer.enqueue("b1");
+    indexer.enqueue("b1");
+    release();
+    await indexer.waitForIdle();
+    expect(calls).toBe(2);
+    expect(indexer.getIndexState("b1")).toMatchObject({ state: "ready", sourceRevision: "rev2" });
+    expect(indexer.search("outdated")).toEqual([]);
+    expect(indexer.search("current")).toHaveLength(1);
+  });
+
   it("skips re-index when sourceRevision unchanged", async () => {
     const indexer = new TextIndexer(db, mockExtractor);
     await indexer.indexBook("b1");

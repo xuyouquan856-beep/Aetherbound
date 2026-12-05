@@ -15,10 +15,15 @@ import {
 import {
   paginatorLayoutAttributes,
   publicationAppearanceCss,
+  publicationPalette,
 } from "./appearance.js";
 import { NavigationHistory } from "./navigation-history.js";
-import { initialLastLocation } from "./restoration.js";
-import { findQuoteRange } from "./quote-range.js";
+import { initialLastLocation, navigateToCfi, restoreEpubPosition } from "./restoration.js";
+import { PublicationReadyTimeout, waitForPublicationReady } from "./readiness.js";
+import { createWheelPagination } from "../renditions/wheel-pagination.js";
+import { FootnoteDialog } from "./footnote-dialog.js";
+import { appearanceChangesGeometry } from "../../../shared/reading-appearance-change.js";
+import { quoteFromRange } from "./quote-range.js";
 import {
   isReaderEditingTarget,
   keyBindingFromEvent,
@@ -44,6 +49,26 @@ if (!trustedHostOrigin(hostOrigin)) throw new Error("Untrusted EPUB host origin"
 if ((window as Window & { readerApi?: unknown }).readerApi) throw new Error("Preload API exposed in EPUB runner");
 
 let view: any = null;
+let opening: AbortController | null = null;
+let activeAppearance: ReadingAppearance | null = null;
+const footnoteDialog = new FootnoteDialog(() => emit({ event: "user-input" }));
+let wheelFlow: ReadingAppearance["epubFlow"] = "paginated";
+const wheelPagination = createWheelPagination();
+
+function forwardWheel(event: WheelEvent) {
+  emit({ event: "user-input" });
+  if (wheelFlow !== "paginated" || restoring || layoutChanging || !currentLocation
+    || event.ctrlKey || event.metaKey || event.altKey) return;
+  const target = event.target as Element | null;
+  if (target?.ownerDocument.defaultView?.getSelection()?.toString()) return;
+  for (let node = target; node && node !== node.ownerDocument.body; node = node.parentElement) {
+    const style = node.ownerDocument.defaultView?.getComputedStyle(node);
+    if (style && /auto|scroll/.test(style.overflowY) && node.scrollHeight > node.clientHeight) return;
+  }
+  event.preventDefault();
+  const direction = wheelPagination(event);
+  if (direction) void enqueueNavigation(target => direction > 0 ? advancePage(target) : target.prev()).catch(() => undefined);
+}
 let resourceFraction = 0;
 let resourceIndex = 0;
 let publicSpine: Array<{ index: number; href: string; linear: boolean }> = [];
@@ -57,12 +82,12 @@ let layoutCoordinator: LayoutTransactionCoordinator<
   string,
   EpubReadingLocationV1
 > | null = null;
-let pageTurnQueue = Promise.resolve();
+let navigationQueue = Promise.resolve();
 let shellListening = false;
 let searchGeneration = 0;
 let marks: Array<{ id: string; location: EpubReadingLocationV1; endLocation?: EpubReadingLocationV1; color: "cyan" | "yellow" | "pink" }> = [];
 const marksByCfi = new Map<string, (typeof marks)[number]>();
-const publicationDocuments = new Set<Document>();
+const publicationDocuments = new Map<Document, AbortController>();
 const linkHistory = new NavigationHistory<string>(50);
 
 function emit(event: EpubRunnerEventPayload) {
@@ -74,6 +99,8 @@ function emitHistoryState() {
 }
 
 function forwardKeystroke(event: KeyboardEvent) {
+  emit({ event: "user-input" });
+  if (footnoteDialog.open) { if (event.code === "Escape") footnoteDialog.close(); return; }
   if (isReaderEditingTarget(event.target)) return;
   if (event.code === "Escape" && !event.repeat && !event.isComposing) {
     emit({
@@ -95,6 +122,7 @@ function forwardKeystroke(event: KeyboardEvent) {
 function startKeystrokeForwarding() {
   if (!shellListening) {
     window.addEventListener("keydown", forwardKeystroke);
+    window.addEventListener("wheel", forwardWheel, { passive: false });
     shellListening = true;
   }
 }
@@ -102,12 +130,20 @@ function startKeystrokeForwarding() {
 function stopKeystrokeForwarding() {
   if (shellListening) {
     window.removeEventListener("keydown", forwardKeystroke);
+    window.removeEventListener("wheel", forwardWheel);
     shellListening = false;
   }
-  for (const doc of publicationDocuments) {
-    doc.removeEventListener("keydown", forwardKeystroke);
-  }
+  for (const listeners of publicationDocuments.values()) listeners.abort();
   publicationDocuments.clear();
+}
+
+function prunePublicationDocuments(live: Array<{ doc: Document | null }>) {
+  const retained = new Set(live.map(item => item.doc));
+  for (const [doc, listeners] of publicationDocuments) {
+    if (retained.has(doc)) continue;
+    listeners.abort();
+    publicationDocuments.delete(doc);
+  }
 }
 
 startKeystrokeForwarding();
@@ -137,7 +173,7 @@ function selectedRange(doc: Document, index: number) {
   const rectangle = range.getBoundingClientRect();
   const innerFrame = doc.defaultView?.frameElement?.getBoundingClientRect();
   emit({ event: "selection", selection: {
-    text, location: locationFromCfi(cfi, index, text),
+    text, location: { ...locationFromCfi(cfi, index), text: quoteFromRange(range) },
     rect: { x: rectangle.x + (innerFrame?.left ?? 0), y: rectangle.y + (innerFrame?.top ?? 0), width: rectangle.width, height: rectangle.height },
   } });
 }
@@ -181,46 +217,23 @@ async function waitForStablePaint() {
 }
 
 async function applyLayoutValues(appearance: ReadingAppearance) {
-  document.documentElement.style.colorScheme = appearance.theme === "night" ? "dark" : "light";
-  document.documentElement.style.backgroundColor = appearance.theme === "night" ? "#1c201e" : "#f5f1e8";
+  activeAppearance = appearance;
+  wheelFlow = appearance.epubFlow;
+  const palette = publicationPalette(appearance);
+  document.documentElement.style.colorScheme = palette.colorScheme;
+  document.documentElement.style.backgroundColor = palette.background;
   for (const [name, value] of Object.entries(paginatorLayoutAttributes(appearance))) {
-    view?.renderer?.setAttribute(name, value);
+    if (view?.renderer?.getAttribute(name) !== value) view?.renderer?.setAttribute(name, value);
   }
   view?.renderer?.setStyles?.(publicationAppearanceCss(appearance));
   document.documentElement.dataset.theme = appearance.theme;
   document.documentElement.dataset.flow = appearance.epubFlow;
 }
 
-function quoteFromRange(range: Range | undefined) {
-  if (!range) return { exact: "", prefix: "", suffix: "" };
-  const exact = range.toString().replace(/\s+/g, " ").trim().slice(0, 256);
-  const startText = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.textContent ?? "" : "";
-  const endText = range.endContainer.nodeType === Node.TEXT_NODE ? range.endContainer.textContent ?? "" : "";
-  return {
-    exact,
-    prefix: startText.slice(Math.max(0, range.startOffset - 256), range.startOffset),
-    suffix: endText.slice(range.endOffset, range.endOffset + 256),
-  };
-}
-
 async function restore(locationValue: EpubReadingLocationV1 | null) {
   if (!locationValue || !view) return;
-  const sameRevision = locationValue.sourceRevision === identity.sourceRevision;
-  if (sameRevision) {
-    try { await view.goTo(locationValue.primary.engineLocator.value); return; }
-    catch { /* fall through to quote/progression */ }
-  }
-  const candidates = [locationValue.primary.spineIndex, ...view.book.sections.map((_: unknown, index: number) => index)]
-    .filter((value, index, all) => value >= 0 && value < view.book.sections.length && all.indexOf(value) === index);
-  for (const index of candidates) {
-    try {
-      const document = await view.book.sections[index].createDocument();
-      const range = findQuoteRange(document, locationValue.text.exact, locationValue.text.prefix, locationValue.text.suffix);
-      if (range) { await view.goTo(view.getCFI(index, range)); return; }
-    } catch { /* try the next fallback */ }
-  }
-  if (typeof locationValue.progression.total === "number") await view.goTo({ fraction: locationValue.progression.total });
-  else await view.goTo({ index: locationValue.primary.spineIndex, fraction: locationValue.progression.resource });
+  const section = publicSpine.find(item => item.href === locationValue.primary.spineHref);
+  await restoreEpubPosition(view, locationValue, section?.index);
 }
 
 function createLayoutCoordinator() {
@@ -231,7 +244,7 @@ function createLayoutCoordinator() {
     restore: (position) => restoreCapturedPosition(position, {
       goToAnchor: async (anchor) => {
         if (!view) throw new Error("EPUB rendition is unavailable");
-        await view.goTo(anchor);
+        if (!await navigateToCfi(view, anchor)) throw new Error("Could not restore the EPUB location");
       },
       restoreFallback: restore,
     }),
@@ -250,28 +263,50 @@ function createLayoutCoordinator() {
       currentLocation = locationValue;
       document.documentElement.dataset.layoutState = "stable";
       document.documentElement.dataset.layoutTransaction = String(transactionId);
-      emit({ event: "layout-settled", transactionId, location: locationValue });
+      emit({ event: "layout-settled", transactionId, location: locationValue, tocHref: currentTocHref() });
     },
   });
 }
 
-async function followInternalLink(event: CustomEvent<{ href: string }>) {
-  event.preventDefault();
+async function navigateToHref(href: string) {
+  if (!view) return;
+  const [path, encodedFragment] = href.split("#", 2);
+  const matched = publicSpine.find(item => item.href === path)
+    ?? publicSpine.find(item => view.book.sections[item.index]?.id === path);
+  if (!matched) return !!await view.goTo(href);
+  let fragment = encodedFragment;
+  try { if (encodedFragment) fragment = decodeURIComponent(encodedFragment); } catch { /* Already decoded by the engine. */ }
+  await view.renderer.goTo({
+    index: matched.index,
+    anchor: fragment ? (doc: Document) => doc.getElementById(fragment) ?? doc.getElementsByName(fragment)[0] ?? 0 : 0,
+  });
+  return view.lastLocation?.section?.current === matched.index;
+}
+
+async function navigateWithHistory(href: string, fallback?: EpubReadingLocationV1) {
   if (!view) return;
   const from = currentCfi;
-  const resolved = await view.goTo(event.detail.href);
-  if (!resolved) return;
+  const resolved = href.startsWith("epubcfi(") ? await navigateToCfi(view, href) : await navigateToHref(href);
+  if (!resolved) {
+    if (!fallback) return;
+    await restore(fallback);
+  }
   await waitForStablePaint();
-  const to = currentCfi ?? event.detail.href;
+  const to = currentCfi ?? href;
   if (from) linkHistory.visit(from, to);
   emitHistoryState();
+}
+
+async function followInternalLink(event: CustomEvent<{ href: string }>) {
+  event.preventDefault();
+  await navigateWithHistory(event.detail.href);
 }
 
 async function moveThroughLinkHistory(direction: "back" | "forward") {
   if (!view) return;
   const target = direction === "back" ? linkHistory.back() : linkHistory.forward();
   if (!target) return;
-  const resolved = await view.goTo(target);
+  const resolved = target.startsWith("epubcfi(") ? await navigateToCfi(view, target) : await navigateToHref(target);
   if (!resolved) {
     if (direction === "back") linkHistory.forward();
     else linkHistory.back();
@@ -280,15 +315,22 @@ async function moveThroughLinkHistory(direction: "back" | "forward") {
 }
 
 async function open(bytes: ArrayBuffer, appearance: ReadingAppearance, restoreLocation: EpubReadingLocationV1 | null, spine: Array<{ index: number; href: string; linear: boolean }>) {
+  opening?.abort();
+  footnoteDialog.close();
+  const controller = new AbortController();
+  opening = controller;
+  delete document.documentElement.dataset.ready;
   searchGeneration++;
   marks = [];
   marksByCfi.clear();
   layoutCoordinator?.dispose();
   layoutCoordinator = null;
+  stopKeystrokeForwarding();
   view?.close?.();
   view?.remove?.();
   view = new View();
-  pageTurnQueue = Promise.resolve();
+  const openedView = view;
+  navigationQueue = Promise.resolve();
   startKeystrokeForwarding();
   restoring = true;
   layoutChanging = false;
@@ -300,12 +342,16 @@ async function open(bytes: ArrayBuffer, appearance: ReadingAppearance, restoreLo
   document.body.append(view);
   view.addEventListener("link", (event: CustomEvent<{ href: string }>) => {
     event.preventDefault();
+    if (activeAppearance && footnoteDialog.handle(view.book, event, activeAppearance,
+      href => { void enqueueNavigation(() => navigateWithHistory(href)); },
+      () => { void followInternalLink(event); })) return;
     void followInternalLink(event);
   });
   view.addEventListener("external-link", (event: CustomEvent<{ href: string }>) => {
     event.preventDefault();
   });
   await view.open(new File([bytes], "book.epub", { type: "application/epub+zip" }));
+  if (controller.signal.aborted || openedView !== view) return;
   emit({ event: "phase", phase: "publication-opened" });
   view.addEventListener("draw-annotation", (event: CustomEvent<{ draw: (kind: unknown, options: unknown) => void; annotation: { value: string } }>) => {
     const mark = marksByCfi.get(event.detail.annotation.value);
@@ -321,85 +367,111 @@ async function open(bytes: ArrayBuffer, appearance: ReadingAppearance, restoreLo
     });
   });
   view.addEventListener("load", (event: CustomEvent<{ doc: Document; index: number }>) => {
-    const doc = event.detail.doc;
-    doc.addEventListener("keydown", forwardKeystroke);
-    doc.addEventListener("pointerup", () => selectedRange(doc, event.detail.index));
-    doc.addEventListener("keyup", () => selectedRange(doc, event.detail.index));
+    const { doc, index } = event.detail;
+    if (publicationDocuments.has(doc)) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    publicationDocuments.set(doc, controller);
+    doc.addEventListener("keydown", forwardKeystroke, options);
+    doc.addEventListener("pointerdown", () => emit({ event: "user-input" }), options);
+    doc.addEventListener("wheel", forwardWheel, { ...options, passive: false });
+    doc.addEventListener("pointerup", () => selectedRange(doc, index), options);
+    doc.addEventListener("keyup", () => selectedRange(doc, index), options);
     let pointerStart: { x: number; y: number } | null = null;
-    doc.addEventListener("pointerdown", (pointer) => { pointerStart = { x: pointer.clientX, y: pointer.clientY }; });
+    doc.addEventListener("pointerdown", (pointer) => { pointerStart = { x: pointer.clientX, y: pointer.clientY }; }, options);
     doc.addEventListener("click", (click) => {
       if (!pointerStart || Math.hypot(click.clientX - pointerStart.x, click.clientY - pointerStart.y) > 6) return;
       if (doc.defaultView?.getSelection()?.toString().trim()) return;
       if ((click.target as Element)?.closest?.("a[href], button")) return;
       emit({ event: "content-click" });
-    });
-    publicationDocuments.add(doc);
+    }, options);
   });
   view.renderer.addEventListener("relocate", (event: CustomEvent<{ index: number; fraction?: number }>) => {
+    if (openedView !== view) return;
     resourceIndex = event.detail.index;
     resourceFraction = Math.min(1, Math.max(0, event.detail.fraction ?? 0));
-  });
-  view.addEventListener("relocate", (event: CustomEvent<any>) => {
-    const detail = event.detail;
+    prunePublicationDocuments(openedView.renderer.getContents());
+    // Foliate updates lastLocation synchronously before the renderer's next listener.
+    const detail: { cfi?: string; fraction?: number; range?: Range } | null = openedView.lastLocation;
+    if (!detail?.cfi) return;
     currentCfi = detail.cfi;
-    const index = detail.section?.current ?? resourceIndex;
+    const index = resourceIndex;
     const spine = view.book.sections[index];
     const locationValue: EpubReadingLocationV1 = {
       locatorVersion: 1,
       sourceRevision: identity.sourceRevision,
       format: "epub",
       primary: { kind: "epub", spineIndex: index, spineHref: publicSpine[index]?.href ?? spine?.id ?? spine?.href ?? `spine-${index}`, engineLocator: { kind: "epub-cfi", value: detail.cfi } },
-      progression: { resource: resourceFraction, total: typeof detail.fraction === "number" ? detail.fraction : undefined },
+      progression: { resource: resourceFraction, total: Number.isFinite(detail.fraction) ? Math.min(1, Math.max(0, detail.fraction!)) : undefined },
       text: quoteFromRange(detail.range),
     };
     currentLocation = locationValue;
     if (restoring || layoutChanging) pendingLocation = locationValue;
-    else emit({ event: "relocated", location: locationValue });
+    else emit({ event: "relocated", location: locationValue, tocHref: currentTocHref() });
     document.documentElement.dataset.spineIndex = String(index);
     document.documentElement.dataset.cfi = detail.cfi;
   });
   layoutCoordinator = createLayoutCoordinator();
   await applyLayoutValues(appearance);
+  if (controller.signal.aborted || openedView !== view) return;
+  // A loaded cross-origin iframe can still have a zero-sized initial viewport.
+  // Foliate must receive a real page size before calculating its initial anchor.
+  await waitForPublicationReady(() => {
+    const { width, height } = openedView.getBoundingClientRect();
+    return width > 0 && height > 0;
+  }, controller.signal);
   const lastLocation = initialLastLocation(restoreLocation, identity.sourceRevision);
   let restoredExactly = false;
-  if (lastLocation) {
-    try {
-      await view.init({ lastLocation });
-      restoredExactly = true;
-    } catch { /* use quote/progression fallback below */ }
-  }
+  if (lastLocation) restoredExactly = await navigateToCfi(view, lastLocation);
+  if (controller.signal.aborted || openedView !== view) return;
   if (!restoredExactly) {
     if (!view.lastLocation) await view.init({ showTextStart: !restoreLocation });
+    if (controller.signal.aborted || openedView !== view) return;
     await restore(restoreLocation);
   }
+  await waitForPublicationReady(() => Boolean(
+    openedView === view && currentLocation
+    && openedView.renderer.getContents().some((entry: { doc?: Document }) => entry.doc?.documentElement),
+  ), controller.signal);
   emit({ event: "phase", phase: "restore-complete" });
   restoring = false;
-  await waitForStablePaint();
-  emit({ event: "phase", phase: "stable-paint" });
   document.documentElement.dataset.ready = "true";
   document.documentElement.dataset.layoutState = "stable";
   document.documentElement.dataset.layoutTransaction = "0";
   emit({ event: "ready" });
   emitHistoryState();
-  if (pendingLocation) emit({ event: "relocated", location: pendingLocation });
+  if (pendingLocation) emit({ event: "relocated", location: pendingLocation, tocHref: currentTocHref() });
   pendingLocation = null;
 }
 
-function engineHref(publicHref: string) {
-  const [path, fragment] = publicHref.split("#", 2);
-  const index = publicSpine.findIndex((item) => item.href === path || item.href.endsWith(`/${path}`) || path?.endsWith(`/${item.href}`));
-  const enginePath = index >= 0 ? view?.book?.sections?.[index]?.id : path;
-  return fragment ? `${enginePath}#${fragment}` : enginePath;
+function currentTocHref() {
+  const href = view?.lastLocation?.tocItem?.href;
+  if (typeof href !== "string" || href.length > 2048) return undefined;
+  const [path, fragment] = href.split("#", 2);
+  const section = publicSpine.find(item => view?.book.sections[item.index]?.id === path);
+  return section ? section.href + (fragment ? `#${fragment}` : "") : href;
 }
 
-function enqueuePageTurn(direction: "next" | "previous") {
+async function advancePage(target: View, distance?: number) {
+  const renderer = target.renderer;
+  const previous = currentLocation;
+  const atEnd = typeof renderer.atEnd === "boolean"
+    ? renderer.atEnd && (!renderer.scrolled || renderer.viewSize - renderer.end <= 2)
+    : renderer.index === target.book.sections.length - 1;
+  await target.next(distance);
+  if (atEnd && previous && previous === currentLocation && target === view && !restoring && !layoutChanging) {
+    currentLocation = { ...previous, endReached: true, progression: { ...previous.progression, total: 1 } };
+    emit({ event: "relocated", location: currentLocation, tocHref: currentTocHref() });
+  }
+}
+
+function enqueueNavigation(navigate: (target: View) => Promise<unknown>) {
   const targetView = view;
-  const queued = pageTurnQueue.then(async () => {
+  const queued = navigationQueue.then(async () => {
     if (!targetView || targetView !== view) return;
-    if (direction === "next") await targetView.next();
-    else await targetView.prev();
+    await navigate(targetView);
   });
-  pageTurnQueue = queued.catch(() => undefined);
+  navigationQueue = queued.catch(() => undefined);
   return queued;
 }
 
@@ -409,18 +481,32 @@ window.addEventListener("message", async (event) => {
   if (!command) return;
   try {
     if (command.command === "open") await open(command.bytes, command.appearance, command.restoreLocation, command.spine);
-    else if (command.command === "navigate") await view?.goTo(engineHref(command.href));
-    else if (command.command === "next") await enqueuePageTurn("next");
-    else if (command.command === "previous") await enqueuePageTurn("previous");
-    else if (command.command === "applyLayout") await layoutCoordinator?.request({
-      transactionId: command.transactionId,
-      layout: command.appearance,
-    });
+    else if (command.command === "navigate") {
+      await enqueueNavigation(() => command.remember ? navigateWithHistory(command.href) : navigateToHref(command.href));
+    }
+    else if (command.command === "seek") await enqueueNavigation(target => target.goTo({ fraction: command.fraction }));
+    else if (command.command === "next") await enqueueNavigation(advancePage);
+    else if (command.command === "scrollPixels") {
+      if (wheelFlow === "scrolled" && !restoring && !layoutChanging && !footnoteDialog.open) await enqueueNavigation(target => advancePage(target, command.pixels));
+    }
+    else if (command.command === "previous") await enqueueNavigation(target => target.prev());
+    else if (command.command === "applyLayout") {
+      if (activeAppearance && !layoutChanging && !appearanceChangesGeometry(activeAppearance, command.appearance)) {
+        const paint = () => applyLayoutValues(command.appearance);
+        if (activeAppearance.theme !== command.appearance.theme && document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          const transition = document.startViewTransition(paint);
+          void transition.finished.catch(() => undefined);
+          await transition.updateCallbackDone;
+        } else await paint();
+        if (currentLocation) emit({ event: "layout-settled", transactionId: command.transactionId, location: currentLocation });
+      } else await layoutCoordinator?.request({ transactionId: command.transactionId, layout: command.appearance });
+    }
     else if (command.command === "historyBack") await moveThroughLinkHistory("back");
     else if (command.command === "historyForward") await moveThroughLinkHistory("forward");
     else if (command.command === "navigateLocation") {
-      if (command.location.sourceRevision === identity.sourceRevision) await view?.goTo(command.location.primary.engineLocator.value);
-      else await restore(command.location);
+      await enqueueNavigation(() => command.location.sourceRevision === identity.sourceRevision
+        ? navigateWithHistory(command.location.primary.engineLocator.value, command.location)
+        : restore(command.location));
     }
     else if (command.command === "clearSelection") {
       view?.deselect();
@@ -429,6 +515,8 @@ window.addEventListener("message", async (event) => {
     else if (command.command === "search") await searchBook(command.query, command.requestId);
     else if (command.command === "setMarks") await setMarks(command.marks);
     else if (command.command === "dispose") {
+      footnoteDialog.close();
+      opening?.abort();
       searchGeneration++;
       marks = [];
       marksByCfi.clear();
@@ -440,6 +528,7 @@ window.addEventListener("message", async (event) => {
       view = null;
     }
   } catch (error) {
-    emit({ event: "error", code: "INVALID_PACKAGE", message: safeMessage(error) });
+    if (error instanceof DOMException && error.name === "AbortError") return;
+    emit({ event: "error", code: error instanceof PublicationReadyTimeout ? "READ_TIMEOUT" : "INVALID_PACKAGE", message: safeMessage(error) });
   }
 });

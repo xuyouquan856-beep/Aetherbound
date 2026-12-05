@@ -156,6 +156,37 @@ describe("LocalResolutionService", () => {
     expect(result.findings.filter((f) => f.kind === "series_volume")).toHaveLength(0);
   });
 
+  it("treats different volume labels for the same number as one volume", async () => {
+    await createTxtFile("某系列 第1卷.txt", "同一卷的第一种版本");
+    await createTxtFile("某系列 Vol.01.txt", "同一卷的第二种版本");
+    const result = await new LocalResolutionService(opened.db).runLocalResolution({
+      rootId: "r1", jobId: "j1", rootPath: rootDir, computeFullHash: fullContentHash,
+      now: "2026-07-24T00:00:00.000Z", ...makeContext(),
+    });
+    expect(result.findings.filter(finding => finding.kind === "series_volume")).toHaveLength(0);
+  });
+
+  it("keeps scan findings for same-title series by different authors separate", async () => {
+    const entries = [
+      { file: await createTxtFile("某系列 第1卷.txt", "第一卷"), author: "Author A" },
+      { file: await createTxtFile("某系列 第2巻.txt", "第二卷"), author: "Author A" },
+      { file: await createTxtFile("某系列 第3卷.txt", "另一个作者的第三卷"), author: "Author B" },
+    ];
+    for (const entry of entries) {
+      opened.db.prepare("UPDATE file_inventory SET metadata_json = ? WHERE id = ?").run(JSON.stringify({
+        metadataVersion: 1, title: "正文标题", author: entry.author, language: null, identifier: null, source: "txt-head",
+      }), entry.file.invId);
+    }
+    const result = await new LocalResolutionService(opened.db).runLocalResolution({
+      rootId: "r1", jobId: "j1", rootPath: rootDir, computeFullHash: fullContentHash,
+      now: "2026-07-24T00:00:00.000Z", ...makeContext(),
+    });
+    expect(result.findings.filter(finding => finding.kind === "series_volume")).toMatchObject([
+      { candidateIds: expect.arrayContaining(entries.slice(0, 2).map(entry => entry.file.invId)) },
+    ]);
+    expect(result.findings.find(finding => finding.kind === "series_volume")?.candidateIds).toHaveLength(2);
+  });
+
   it("finds the volume in the file name when the title does not have one", async () => {
     // A TXT whose first line reads like a title gets that line as its title, and the line
     // is usually not where the volume number is. Detection that only looked at the title

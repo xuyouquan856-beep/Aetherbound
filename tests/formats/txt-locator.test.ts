@@ -23,4 +23,14 @@ describe("TXT ReadingLocation v1", () => {
     const locator = createTxtLocator({ sourceRevision: "r1", chapter, chapterText: "旧文本", characterOffset: 2, totalProgression: 0.5 });
     expect(restoreTxtLocator("完全不同的新文本", locator)).toMatchObject({ status: "progression", characterOffset: 5 });
   });
+
+  it("keeps repetitive Unicode quote recovery linear and preserves code-point offsets", () => {
+    const original = "😀字".repeat(100_000) + "不同";
+    const existing = createTxtLocator({ sourceRevision: "r1", chapter, chapterText: original, characterOffset: 1 });
+    const location = { ...existing, primary: { ...existing.primary, characterOffset: 0 }, progression: { resource: 0.75 } };
+    const start = performance.now();
+    const restored = restoreTxtLocator(original, location);
+    expect(restored).toEqual({ status: "quote", characterOffset: 150_001 });
+    expect(performance.now() - start).toBeLessThan(1_000);
+  }, 20_000);
 });

@@ -18,14 +18,35 @@ describe("TXT decoding", () => {
   it("rejects NUL-heavy binary input", () => {
     expect(() => decodeTxt(Buffer.from([0, 1, 0, 2, 0, 3, 0, 4]))).toThrowError(/TXT_ENCODING_UNCERTAIN/);
   });
+
+  it("lets the chosen encoding override automatic detection for a short ambiguous file", () => {
+    const text = "第一章 風起\n風很大。\n";
+    expect(decodeTxt(iconv.encode(text, "big5"), "big5")).toEqual({ encoding: "big5", text });
+  });
+
+  it.each([
+    ["big5", "第一章 風起\n他說：「這是第一章的內容。」然後走了。\n".repeat(100)],
+    ["shift_jis", "第一章 風が吹く\n".repeat(100)],
+    ["utf-16le", "第一章 风起\n他说：“这是第一章的内容。”然后走了。\n".repeat(100)],
+    ["utf-16be", "第一章 风起\n他说：“这是第一章的内容。”然后走了。\n".repeat(100)],
+  ])("preserves actual characters in %s", (encoding, text) => {
+    expect(decodeTxt(iconv.encode(text, encoding))).toEqual({ encoding, text });
+  });
 });
 
 describe("TXT chapters", () => {
+  it("keeps the complete text before and between recognized headings", () => {
+    const text = "献词\n这段题记有独立内容。\n第一章 春\n风起。\n第二章 夏\n雨落。";
+    const chapters = parseTxtDocument(text, "rev").chapters;
+    expect(chapters[0]?.title).toBe("卷首");
+    expect(chapters.map(chapter => text.slice(chapter.startOffset, chapter.endOffset)).join("")).toBe(text);
+    expect(chapters[1]?.startOffset).toBe(text.indexOf("第一章"));
+  });
   it("recognizes markdown-prefixed Chinese episode headings", () => {
     const parsed = parseTxtDocument("书名\n作者[https://example.invalid]\n\n# 第1话 开始\n正文\n# 第2话 继续\n正文", "rev1");
     expect(parsed.title).toBe("书名");
     expect(parsed.author).toBe("作者");
-    expect(parsed.chapters.map((item) => item.title)).toEqual(["第1话 开始", "第2话 继续"]);
+    expect(parsed.chapters.map((item) => item.title)).toEqual(["卷首", "第1话 开始", "第2话 继续"]);
     expect(parsed.chapters.every((item) => item.id.startsWith("txt-"))).toBe(true);
   });
 
@@ -33,6 +54,14 @@ describe("TXT chapters", () => {
     const parsed = parseTxtDocument("书名\n\n普通正文", "rev1");
     expect(parsed.chapters).toHaveLength(1);
     expect(parsed.chapters[0].title).toBe("正文");
+  });
+
+  it("keeps sentences about rounds in the text of numbered chapters", () => {
+    const text = "第一回 开场\n第一回合结束后，两人停手。\n第二回合已经开始。\n第二回 尾声\n正文";
+    const parsed = parseTxtDocument(text, "rev1");
+    expect(parsed.chapters.map(chapter => chapter.title)).toEqual(["第一回 开场", "第二回 尾声"]);
+    const first = parsed.chapters[0]!;
+    expect(text.slice(first.startOffset, first.endOffset)).toContain("第二回合已经开始。");
   });
 
   it("preserves prologue and epilogue headings alongside dominant chapter headings and extracts standard author lines", () => {
@@ -44,6 +73,7 @@ describe("TXT chapters", () => {
     expect(parsed.title).toBe("长夜书");
     expect(parsed.author).toBe("林舟");
     expect(parsed.chapters.map((item) => item.title)).toEqual([
+      "卷首",
       "序章 旧信",
       "第一章 雨夜",
       "第二章 清晨",

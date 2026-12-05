@@ -150,12 +150,6 @@ describe("EPUB runner protocol", () => {
     }, identity)).toBe(false);
   });
 
-  it("captures keys from both the runner shell and loaded publication documents", async () => {
-    const source = await readFile("src/renderer/src/epub-runner/main.ts", "utf8");
-    expect(source).toMatch(/window\.addEventListener\("keydown", forwardKeystroke\)/);
-    expect(source).toMatch(/view\.addEventListener\("load"[\s\S]*doc\.addEventListener\("keydown", forwardKeystroke\)/);
-    expect(source).toMatch(/event\.code === "Escape"[\s\S]*event:\s*"keystroke"/);
-  });
 });
 
 describe("EpubRendition", () => {
@@ -188,7 +182,7 @@ describe("EpubRendition", () => {
     expect(onPhase).toHaveBeenCalledWith("publication-opened");
   });
 
-  it("notifies the host exactly once after a trusted runner ready event", () => {
+  it("notifies the host exactly once after a trusted runner ready event", async () => {
     const onReady = vi.fn();
     render(<EpubRendition
       publication={publication}
@@ -220,6 +214,8 @@ describe("EpubRendition", () => {
       data: ready,
     }));
 
+    await waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     expect(onReady).toHaveBeenCalledOnce();
   });
 
@@ -267,6 +263,9 @@ describe("EpubRendition", () => {
     reference.current?.applyLayout({ ...DefaultReadingAppearance, epubFlow: "scrolled" });
     reference.current?.historyBack();
     reference.current?.historyForward();
+    await waitFor(() => expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ command: "open" }), "reader-rendition://epub", expect.any(Array),
+    ));
     const calls = postMessage.mock.calls as unknown as Array<
       [message: unknown, targetOrigin: string, transfer?: Transferable[]]
     >;

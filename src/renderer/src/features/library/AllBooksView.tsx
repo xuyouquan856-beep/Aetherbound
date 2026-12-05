@@ -1,4 +1,3 @@
-import { TransitionPresence } from "../shell/TransitionPresence.js";
 import {
   ArrowsDownUp,
   CheckCircle,
@@ -10,11 +9,12 @@ import {
   PencilSimple,
   Plus,
   SquaresFour,
+  Stack,
   Star,
   Trash,
   X,
 } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   BookSummary,
   CollectionDetails,
@@ -72,7 +72,7 @@ export function AllBooksView({
 }: AllBooksViewProps) {
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [confirming, setConfirming] = useState(false);
+  const [removal, setRemoval] = useState<{ id: string; bookIds: string[] } | null>(null);
   const [organizing, setOrganizing] = useState(false);
   // Persisted so leaving and re-entering 全部书籍 keeps the chosen view.
   const {
@@ -89,6 +89,15 @@ export function AllBooksView({
     pinnedOnly,
     setPinnedOnly,
   } = useShelfViewPreferences();
+  const header = useRef<HTMLElement>(null);
+  const shelfOrder = `${filter}\u0000${sort}\u0000${formatFilter}\u0000${sortDirection}\u0000${pinnedOnly}\u0000${displayMode}`;
+  const previousOrder = useRef(shelfOrder);
+  useLayoutEffect(() => {
+    if (previousOrder.current === shelfOrder) return;
+    previousOrder.current = shelfOrder;
+    const workspace = header.current?.closest<HTMLElement>(".app-shell__page");
+    if (workspace) workspace.scrollTop = 0;
+  }, [shelfOrder]);
 
   const bookPrefs = useAllBookPreferences();
   const pinnedBookIds = useMemo(() => {
@@ -129,123 +138,131 @@ export function AllBooksView({
 
   function finishEditing() {
     setSelected(new Set());
-    setConfirming(false);
+    setRemoval(null);
     setOrganizing(false);
     setEditing(false);
   }
 
   async function confirmRemoval(deleteOriginal: boolean) {
+    if (!removal) return;
     const succeeded = deleteOriginal
-      ? await onRemove(selectedIds, true)
-      : await onRemove(selectedIds);
-    setConfirming(false);
+      ? await onRemove(removal.bookIds, true)
+      : await onRemove(removal.bookIds);
+    setRemoval(null);
     if (succeeded) finishEditing();
   }
 
   return (
     <section className="all-books-view" aria-labelledby="books-title">
-      <div className="library-intro">
-        <div className="library-intro__row">
-          <div>
-            <div className="library-page-title"><span className="library-page-index">02</span><h1 id="books-title">全部书籍</h1><span className="library-page-rule" /></div>
-            <p>{books.length ? `共 ${books.length} 本本地藏书。` : "把书留在本地，把时间留给阅读。"}</p>
+      <header className="shelf-header" ref={header}>
+        <div className="library-intro">
+          <div className="library-intro__row">
+            <div className="library-page-title">
+              <span className="library-page-index" aria-hidden="true">02</span>
+              <h1 id="books-title">全部书籍</h1>
+              <span className="library-page-rule" aria-hidden="true" />
+            </div>
+            {books.length > 0 && !editing && <div className="library-intro__actions" role="group" aria-label="书架管理">
+              {onNavigateUnorganized && <button className="button" type="button" onClick={onNavigateUnorganized} disabled={busy}>
+                <Stack size={17} />整理系列
+              </button>}
+              <button className="button library-edit-button" type="button" onClick={() => setEditing(true)} disabled={busy}>
+                <PencilSimple size={17} />编辑书架
+              </button>
+            </div>}
           </div>
-          {books.length > 0 && !editing && <div className="library-intro__actions">
-            {onNavigateUnorganized && <button className="button" type="button" onClick={onNavigateUnorganized} disabled={busy}>
-              <FolderPlus size={18} />整理系列
-            </button>}
-            <button className="button library-edit-button" type="button" onClick={() => setEditing(true)} disabled={busy}>
-              <PencilSimple size={18} />编辑书架
-            </button>
-          </div>}
         </div>
-      </div>
+
+        {books.length > 0 && (
+          <div className="library-controls" aria-label="书架显示设置">
+            <label>
+              <span>排序</span>
+              <select value={sort} onChange={(event) => setSort(event.target.value as LibrarySort)}>
+                <option value="added-desc">最近加入</option>
+                <option value="last-read-desc">最近阅读</option>
+                <option value="title">书名</option>
+                <option value="author">作者</option>
+                <option value="progress-desc">阅读进度</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              className="library-sort-direction"
+              aria-label="切换排序方向"
+              aria-pressed={sortDirection === "reverse"}
+              title={sortDirection === "reverse" ? "当前为反向排序，点击恢复默认方向" : "点击切换升序/降序"}
+              onClick={() => setSortDirection(sortDirection === "reverse" ? "default" : "reverse")}
+            >
+              <ArrowsDownUp size={16} />
+              <span>{sortDirection === "reverse" ? "反向" : "正序"}</span>
+            </button>
+            <label>
+              <span>筛选</span>
+              <select value={filter} onChange={(event) => setFilter(event.target.value as LibraryFilter)}>
+                <option value="all">全部</option>
+                <option value="unread">未读</option>
+                <option value="reading">阅读中</option>
+                <option value="finished">已读完</option>
+                <option value="epub">EPUB</option>
+                <option value="txt">TXT</option>
+              </select>
+            </label>
+            <div className="library-quick-filters" role="group" aria-label="格式与星标筛选">
+              <button
+                type="button"
+                className="library-filter-pill"
+                aria-pressed={formatFilter === "all"}
+                onClick={() => setFormatFilter("all")}
+              >
+                全部格式
+              </button>
+              <button
+                type="button"
+                className="library-filter-pill"
+                aria-pressed={formatFilter === "epub"}
+                onClick={() => setFormatFilter(formatFilter === "epub" ? "all" : "epub")}
+              >
+                EPUB
+              </button>
+              <button
+                type="button"
+                className="library-filter-pill"
+                aria-pressed={formatFilter === "txt"}
+                onClick={() => setFormatFilter(formatFilter === "txt" ? "all" : "txt")}
+              >
+                TXT
+              </button>
+              <button
+                type="button"
+                className="library-filter-pill library-filter-pill--star"
+                aria-pressed={pinnedOnly}
+                onClick={() => setPinnedOnly(!pinnedOnly)}
+              >
+                <Star size={13} weight={pinnedOnly ? "fill" : "regular"} />
+                星标
+              </button>
+            </div>
+            <div className="shelf-view-tools">
+              <span className="library-controls__result" role="status">
+                {filteredBooks.length === books.length ? `${books.length} 本书` : `显示 ${filteredBooks.length} / ${books.length} 本`}
+              </span>
+              <div className="library-density" role="group" aria-label="显示方式">
+                <button type="button" aria-label="舒适封面" title="舒适封面" aria-pressed={displayMode === "comfortable"} onClick={() => setDisplayMode("comfortable")}>
+                  <GridFour size={18} />
+                </button>
+                <button type="button" aria-label="紧凑封面" title="紧凑封面" aria-pressed={displayMode === "compact"} onClick={() => setDisplayMode("compact")}>
+                  <SquaresFour size={18} />
+                </button>
+                <button type="button" aria-label="列表" title="列表" aria-pressed={displayMode === "list"} onClick={() => setDisplayMode("list")}>
+                  <ListBullets size={18} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </header>
 
       {notice && <InlineNotice notice={notice} />}
-
-      {books.length > 0 && (
-        <div className="library-controls" aria-label="书架显示设置">
-          <label>
-            <span>排序</span>
-            <select value={sort} onChange={(event) => setSort(event.target.value as LibrarySort)}>
-              <option value="added-desc">最近加入</option>
-              <option value="last-read-desc">最近阅读</option>
-              <option value="title">书名</option>
-              <option value="author">作者</option>
-              <option value="progress-desc">阅读进度</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            className="library-sort-direction"
-            aria-label="切换排序方向"
-            aria-pressed={sortDirection === "reverse"}
-            title={sortDirection === "reverse" ? "当前为反向排序，点击恢复默认方向" : "点击切换升序/降序"}
-            onClick={() => setSortDirection(sortDirection === "reverse" ? "default" : "reverse")}
-          >
-            <ArrowsDownUp size={16} />
-            <span>{sortDirection === "reverse" ? "反向" : "正序"}</span>
-          </button>
-          <label>
-            <span>筛选</span>
-            <select value={filter} onChange={(event) => setFilter(event.target.value as LibraryFilter)}>
-              <option value="all">全部</option>
-              <option value="unread">未读</option>
-              <option value="reading">阅读中</option>
-              <option value="finished">已读完</option>
-              <option value="epub">EPUB</option>
-              <option value="txt">TXT</option>
-            </select>
-          </label>
-          <div className="library-quick-filters" role="group" aria-label="格式与星标筛选">
-            <button
-              type="button"
-              className="library-filter-pill"
-              aria-pressed={formatFilter === "all"}
-              onClick={() => setFormatFilter("all")}
-            >
-              全部格式
-            </button>
-            <button
-              type="button"
-              className="library-filter-pill"
-              aria-pressed={formatFilter === "epub"}
-              onClick={() => setFormatFilter(formatFilter === "epub" ? "all" : "epub")}
-            >
-              EPUB
-            </button>
-            <button
-              type="button"
-              className="library-filter-pill"
-              aria-pressed={formatFilter === "txt"}
-              onClick={() => setFormatFilter(formatFilter === "txt" ? "all" : "txt")}
-            >
-              TXT
-            </button>
-            <button
-              type="button"
-              className="library-filter-pill library-filter-pill--star"
-              aria-pressed={pinnedOnly}
-              onClick={() => setPinnedOnly(!pinnedOnly)}
-            >
-              <Star size={13} weight={pinnedOnly ? "fill" : "regular"} />
-              星标
-            </button>
-          </div>
-          <div className="library-density" role="group" aria-label="显示方式">
-            <button type="button" aria-label="舒适封面" aria-pressed={displayMode === "comfortable"} onClick={() => setDisplayMode("comfortable")}>
-              <GridFour size={18} />
-            </button>
-            <button type="button" aria-label="紧凑封面" aria-pressed={displayMode === "compact"} onClick={() => setDisplayMode("compact")}>
-              <SquaresFour size={18} />
-            </button>
-            <button type="button" aria-label="列表" aria-pressed={displayMode === "list"} onClick={() => setDisplayMode("list")}>
-              <ListBullets size={18} />
-            </button>
-          </div>
-          <span className="library-controls__result">{filteredBooks.length} 本</span>
-        </div>
-      )}
 
       {editing && (
         <div className="library-edit-bar" aria-label="书架编辑工具">
@@ -293,7 +310,7 @@ export function AllBooksView({
             <button className="button" type="button" onClick={() => setOrganizing(true)} disabled={busy || selectedIds.length === 0}>
               <FolderPlus size={17} />加入珍藏
             </button>
-            <button className="button button--danger" type="button" onClick={() => setConfirming(true)} disabled={busy || selectedIds.length === 0}>
+            <button className="button button--danger" type="button" onClick={() => setRemoval({ id: crypto.randomUUID(), bookIds: selectedIds })} disabled={busy || selectedIds.length === 0}>
               <Trash size={17} />移出书架
             </button>
             <button className="button" type="button" onClick={finishEditing} disabled={busy}>
@@ -342,16 +359,17 @@ export function AllBooksView({
         />
       )}
 
-      <TransitionPresence>{confirming && (
+      {removal && (
         <RemoveBooksDialog
-          count={selectedIds.length}
+          key={removal.id}
+          count={removal.bookIds.length}
           busy={busy}
-          onCancel={() => setConfirming(false)}
+          onCancel={() => setRemoval(null)}
           onConfirm={(deleteOriginal) => void confirmRemoval(deleteOriginal)}
         />
-      )}</TransitionPresence>
+      )}
 
-      <TransitionPresence>{organizing && (
+      {organizing && (
         <AddToCollectionsDialog
           bookIds={selectedIds}
           collections={collections}
@@ -362,7 +380,7 @@ export function AllBooksView({
           onCancel={() => setOrganizing(false)}
           onDone={finishEditing}
         />
-      )}</TransitionPresence>
+      )}
     </section>
   );
 }

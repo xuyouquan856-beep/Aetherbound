@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { ReadingLocationSchema, type BookSummary } from "../../shared/contracts.js";
+import { ReaderError } from "../../shared/errors.js";
 
 export type SourceRecord = {
   id: string;
@@ -26,7 +27,40 @@ export class BookRepository {
   }
 
   getSourceForBook(bookId: string): SourceRecord | undefined {
-    return this.mapSource(this.db.prepare("SELECT * FROM book_sources WHERE book_id = ? ORDER BY verified_at DESC LIMIT 1").get(bookId));
+    return this.mapSource(this.db.prepare("SELECT * FROM book_sources WHERE book_id = ? ORDER BY verified_at DESC, id ASC LIMIT 1").get(bookId));
+  }
+
+  keepEditedMetadata(bookId: string, titleChanged: boolean, authorChanged: boolean) {
+    if (!titleChanged && !authorChanged) return;
+    this.db.prepare(`
+      INSERT INTO book_metadata_overrides(book_id,keep_title,keep_author) VALUES (?,?,?)
+      ON CONFLICT(book_id) DO UPDATE
+      SET keep_title=max(keep_title,excluded.keep_title), keep_author=max(keep_author,excluded.keep_author)
+    `).run(bookId, Number(titleChanged), Number(authorChanged));
+  }
+
+  updateExtractedMetadata(bookId: string, title: string, author: string | null, now: string) {
+    this.db.prepare(`
+      UPDATE books SET
+        title=CASE WHEN (SELECT keep_title FROM book_metadata_overrides WHERE book_id=books.id) THEN title ELSE ? END,
+        author=CASE WHEN (SELECT keep_author FROM book_metadata_overrides WHERE book_id=books.id) THEN author ELSE ? END,
+        updated_at=?
+      WHERE id=?
+    `).run(title, author, now, bookId);
+  }
+
+  relinkSource(source: SourceRecord, path: string, facts: {
+    version: number; fingerprint: string; fileSize: number; modifiedAt: string;
+  }, now: string) {
+    const changed = this.db.prepare(`
+      UPDATE book_sources
+      SET source_path=?, quick_fingerprint_version=?, quick_fingerprint=?, file_size=?,
+          modified_at=?, availability_status='available', verified_at=?
+      WHERE id=? AND source_revision=?
+    `).run(path, facts.version, facts.fingerprint, facts.fileSize, facts.modifiedAt, now, source.id, source.sourceRevision);
+    if (changed.changes !== 1) {
+      throw new ReaderError("SOURCE_CHANGED", "源文件记录已更新，请重新选择文件。");
+    }
   }
 
   findSourceByQuickCandidate(
@@ -50,7 +84,7 @@ export class BookRepository {
   }
 
   list(): BookSummary[] {
-    const rows = this.db.prepare(`SELECT b.*, b.created_at AS added_at, b.updated_at AS book_updated_at,
+    const rows = this.db.prepare(`SELECT b.*, EXISTS(SELECT 1 FROM completed_books c WHERE c.book_id=b.id) AS finished, b.created_at AS added_at, b.updated_at AS book_updated_at,
       s.availability_status, p.locator_json, p.updated_at AS last_read_at,
       j.state AS preparation_status, j.error_code AS preparation_error_code
       FROM books b JOIN book_sources s ON s.book_id = b.id
@@ -61,7 +95,7 @@ export class BookRepository {
   }
 
   getBook(bookId: string): BookSummary | undefined {
-    const row = this.db.prepare(`SELECT b.*, b.created_at AS added_at, b.updated_at AS book_updated_at,
+    const row = this.db.prepare(`SELECT b.*, EXISTS(SELECT 1 FROM completed_books c WHERE c.book_id=b.id) AS finished, b.created_at AS added_at, b.updated_at AS book_updated_at,
       s.availability_status, p.locator_json, p.updated_at AS last_read_at,
       j.state AS preparation_status, j.error_code AS preparation_error_code
       FROM books b JOIN book_sources s ON s.book_id = b.id
@@ -76,8 +110,10 @@ export class BookRepository {
   private mapBook(row: any): BookSummary {
     let progress = 0;
     if (row.locator_json) {
-      const parsed = ReadingLocationSchema.safeParse(JSON.parse(row.locator_json));
-      progress = parsed.success ? parsed.data.progression.total ?? 0 : 0;
+      try {
+        const parsed = ReadingLocationSchema.safeParse(JSON.parse(row.locator_json));
+        progress = parsed.success ? parsed.data.progression.total ?? 0 : 0;
+      } catch { /* A damaged progress row should not hide the rest of the library. */ }
     }
     const summary: BookSummary = {
       id: row.id,
@@ -86,6 +122,7 @@ export class BookRepository {
       format: row.format,
       availabilityStatus: row.availability_status,
       progress,
+      finished: Boolean(row.finished),
       addedAt: row.added_at,
       lastReadAt: row.last_read_at ?? null,
       updatedAt: row.book_updated_at,

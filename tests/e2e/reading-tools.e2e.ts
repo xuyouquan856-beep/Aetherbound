@@ -1,3 +1,4 @@
+import { navigationTab } from "./fixtures/reader-controls.js";
 import { expect, test, _electron as electron } from "@playwright/test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -93,6 +94,27 @@ test("TXT cross-paragraph selection has a toolbar and a plain click clears it", 
   try {
     await page.getByRole("button", { name: /打开《/ }).first().click();
     await expect(page.getByTestId("reading-scroller")).toBeVisible();
+    await expect(page.locator("[data-reader-phase]")).toHaveAttribute("data-reader-phase", "active");
+    await page.evaluate(async () => {
+      const book = (await window.readerApi.library.list())[0];
+      await window.readerApi.records!.save({ kind: "note", bookId: book.id, bookTitle: book.title, author: book.author,
+        text: "我的旧笔记", note: "还记得第一段😀里的伏笔。", location: null, color: "cyan", enabled: false, pinned: false });
+    });
+    await page.getByTestId("reading-scroller").evaluate(scroller => {
+      const paragraph = scroller.querySelectorAll("[data-txt-block]")[1];
+      const range = document.createRange();
+      range.setStart(paragraph.firstChild!, 0);
+      range.setEnd(paragraph.firstChild!, "第一段😀".length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      scroller.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    });
+    await page.getByRole("button", { name: "查批注" }).click();
+    const related = page.getByRole("dialog", { name: "相关批注" });
+    await expect(related.getByText("还记得第一段😀里的伏笔。")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(related).toHaveCount(0);
+    await expect(page.getByTestId("reading-scroller")).toBeVisible();
     await page.getByTestId("reading-scroller").evaluate((scroller) => {
       const paragraphs = scroller.querySelectorAll("[data-txt-block]");
       const range = document.createRange();
@@ -140,12 +162,12 @@ test("reading records survive a restart and quotes remain after the book is remo
     await expect.poll(() => page.evaluate(() => (CSS as any).highlights.get("reader-cyan")?.size)).toBe(1);
     await selectText();
     await page.getByRole("button", { name: "笔记", exact: true }).click();
-    await page.getByRole("dialog", { name: "阅读笔记" }).getByRole("textbox").fill("重启之后仍然保留的感想");
-    await page.getByRole("dialog", { name: "阅读笔记" }).getByRole("button", { name: "保存", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "阅读笔记" })).not.toBeVisible();
+    await page.getByRole("form", { name: "写想法" }).getByRole("textbox").fill("重启之后仍然保留的感想");
+    await page.getByRole("form", { name: "写想法" }).getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.getByRole("form", { name: "写想法" })).not.toBeVisible();
     await page.getByRole("button", { name: "阅读工具", exact: true }).click();
-    await page.getByRole("button", { name: "书签", exact: true }).click();
-    await page.getByRole("button", { name: "添加当前位置" }).click();
+    await navigationTab(page,"书签");
+    await page.getByRole("button", { name: "留住当前位置" }).click();
     await expect(page.locator(".reader-record")).toHaveCount(1);
     await page.getByRole("button", { name: "笔记与摘录", exact: true }).click();
     await page.screenshot({ path: test.info().outputPath("reader-records.png") });
@@ -158,7 +180,7 @@ test("reading records survive a restart and quotes remain after the book is remo
     await page.getByRole("button", { name: "返回刚才的位置" }).click();
     await expect(page.getByRole("heading", { name: /第一章/ })).toBeAttached();
     const original = await page.evaluate(() => window.readerApi.records!.list());
-    expect(original.map(r => r.kind).sort()).toEqual(["bookmark", "highlight", "note", "quote"]);
+    expect(original.map(r => r.kind).sort()).toEqual(["bookmark", "note", "quote"]);
     await application.close();
     application = await electron.launch({ ...(process.env.READER_E2E_EXECUTABLE ? { executablePath: process.env.READER_E2E_EXECUTABLE, args: [] } : { args: [resolve("out/main/index.js")] }), env: { ...process.env, READER_DATA_ROOT: dataRoot, READER_E2E: "1" } });
     page = await application.firstWindow();
@@ -168,7 +190,7 @@ test("reading records survive a restart and quotes remain after the book is remo
     const restored = await page.evaluate(() => window.readerApi.records!.list());
     expect(restored.map(r => r.id).sort()).toEqual(original.map(r => r.id).sort());
     expect(restored.find(r => r.kind === "note")?.note).toBe("重启之后仍然保留的感想");
-    await expect.poll(() => page.evaluate(() => (CSS as any).highlights.get("reader-cyan")?.size)).toBe(2);
+    await expect.poll(() => page.evaluate(() => (CSS as any).highlights.get("reader-cyan")?.size)).toBe(1);
     const bookId = original[0].bookId!;
     await page.getByRole("button", { name: "阅读工具", exact: true }).click();
     await page.getByRole("button", { name: "书库", exact: true }).click();

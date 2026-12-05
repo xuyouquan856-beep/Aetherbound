@@ -38,6 +38,16 @@ function collection(index: number): CollectionSummary {
 afterEach(cleanup);
 
 describe("LibraryHome", () => {
+  it("features a readable book and keeps the displayed cover keyboard-accessible", () => {
+    render(<LibraryHome books={[
+      book("failed", "坏书", { preparationStatus: "error", addedAt: "2026-07-30", lastReadAt: "2026-07-30" }),
+      book("ready", "可读的书", { preparationStatus: "ready" }),
+    ]} collections={[]} unorganizedCount={0}
+      onOpen={vi.fn()} onNavigateToBooks={vi.fn()} onNavigateToCollections={vi.fn()} onNavigateUnorganized={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "开始阅读《可读的书》" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "阅读封面上的《可读的书》" }).tabIndex).toBe(0);
+    expect(screen.getByRole("button", { name: "重试准备《坏书》" })).toBeVisible();
+  });
   it("orders meaningful sections and chooses the newest unfinished reading activity", () => {
     const books = [
       book("older", "旧阅读", { progress: 0.8, lastReadAt: "2026-07-20T00:00:00.000Z" }),

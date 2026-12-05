@@ -45,6 +45,63 @@ test('production library theme, settings, collections and responsive layouts', a
     await expect(page.locator('.home-hero')).toBeVisible();
     expect(await page.locator('.app-shell').evaluate(el => getComputedStyle(el).getPropertyValue('--accent').trim())).toBe('#a8eaff');
     await expect(page.locator('.hero-cover--front img')).toBeVisible();
+    const progressAlignment = await page.locator('.progress-track').evaluate(track => {
+      const marker = track.querySelector('.progress-track__marker');
+      const fill = track.querySelector<HTMLElement>('.progress-track__fill');
+      if (!marker || !fill) return null;
+      const trackRect = track.getBoundingClientRect();
+      const originalWidth = fill.style.width;
+      const measurements = ['0%', '10%', '57%', '100%'].map(width => {
+        fill.style.width = width;
+        const starRect = marker.getBoundingClientRect();
+        return Math.max(
+          Math.abs(starRect.x + starRect.width / 2 - fill.getBoundingClientRect().right),
+          Math.abs(starRect.y + starRect.height / 2 - trackRect.y - trackRect.height / 2),
+        );
+      });
+      fill.style.width = originalWidth;
+      return measurements;
+    });
+    expect(progressAlignment).not.toBeNull();
+    expect(Math.max(...progressAlignment!)).toBeLessThan(0.5);
+    const quickCommand = page.getByRole('button', { name: '快捷命令', exact: true });
+    await expect(quickCommand).toHaveText('');
+    await expect(quickCommand).toHaveAttribute('title', /Ctrl\+K/);
+    await expect(quickCommand).toHaveAttribute('aria-keyshortcuts', 'Control+K Meta+K');
+    const coverSurface = page.locator('.hero-cover--front .book-cover');
+    await expect(coverSurface).toHaveCSS('border-top-width', '0px');
+    await expect(coverSurface).toHaveCSS('box-shadow', 'none');
+    expect(await coverSurface.evaluate(el => getComputedStyle(el, '::after').content)).toBe('none');
+    await expect(page.locator('.hero-reading-ribbon')).toHaveCount(0);
+    const cover = page.locator('.hero-cover--front');
+    const glowRuns = () => cover.evaluate(el => el.getAnimations({ subtree: true }).some(a =>
+      a instanceof CSSAnimation && a.animationName === 'hero-cover-glow'));
+    await expect.poll(glowRuns).toBe(true);
+    const orbits = page.locator('.hero-orbit');
+    const runningOrbits = () => orbits.evaluateAll(items => items.filter(item => {
+      const motion = getComputedStyle(item, '::after');
+      return motion.animationName === 'hero-orbit-flow' && motion.offsetPath.startsWith('ellipse(');
+    }).length);
+    await expect.poll(runningOrbits).toBe(3);
+    const orbitPositions = await orbits.first().evaluate(orbit => {
+      const motion = orbit.getAnimations({ subtree: true }).find(a =>
+        a instanceof CSSAnimation && a.animationName === 'hero-orbit-flow')!;
+      motion.pause();
+      motion.currentTime = 0;
+      const start = getComputedStyle(orbit, '::after').offsetDistance;
+      motion.currentTime = 3500;
+      const later = getComputedStyle(orbit, '::after').offsetDistance;
+      motion.play();
+      return [start, later];
+    });
+    expect(orbitPositions).toEqual(['0%', '25%']);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(glowRuns).toBe(false);
+    await expect.poll(runningOrbits).toBe(0);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.emulateMedia({ forcedColors: 'active' });
+    await expect.poll(runningOrbits).toBe(0);
+    await page.emulateMedia({ forcedColors: 'none' });
     await expect(page.locator('.quote-jewel')).toHaveCount(5);
     await expect(page.locator('.living-sky')).toHaveAttribute('data-flight', 'running');
     const trailPixels = () => page.locator('.butterfly-trails').evaluate((element) => {
@@ -56,6 +113,8 @@ test('production library theme, settings, collections and responsive layouts', a
     });
     await expect.poll(trailPixels).toBeGreaterThan(200);
     await snap('home');
+    await coverSurface.hover();
+    await expect(coverSurface).toHaveCSS('box-shadow', 'none');
     await page.getByRole('button', { name: '导入', exact: true }).click();
     await expect(page.getByRole('menu', { name: '导入菜单' })).toBeVisible();
     await page.keyboard.press('Escape');
@@ -72,10 +131,52 @@ test('production library theme, settings, collections and responsive layouts', a
     await quote.evaluate(el => el.getAnimations()[0].play());
     await page.locator('.living-sky, .quote-jewel').evaluateAll(elements => elements.forEach(el => (el as HTMLElement).style.visibility = ''));
     await page.getByRole('button', { name: '全部书籍', exact: true }).click();
+    const shelfTitle = page.locator('.shelf-header .library-page-title');
+    await expect(shelfTitle.locator('.library-page-index')).toHaveText('02');
+    await expect(shelfTitle.locator('.library-page-rule')).toBeVisible();
+    const heading = shelfTitle.getByRole('heading', { name: '全部书籍', exact: true });
+    await expect(heading).toHaveCSS('background-clip', 'text');
+    await expect(heading).toHaveCSS('animation-name', 'display-current');
+    const viewTools = page.locator('.shelf-view-tools');
+    const resultCount = viewTools.getByRole('status');
+    await expect(resultCount).toHaveText('8 本书');
+    await expect(viewTools.getByRole('group', { name: '显示方式' })).toBeVisible();
+    const alignment = await page.locator('.shelf-header').evaluate(el => {
+      const actions = el.querySelector('.library-intro__actions')!.getBoundingClientRect();
+      const view = el.querySelector('.shelf-view-tools')!.getBoundingClientRect();
+      return Math.abs(actions.right - view.right);
+    });
+    expect(alignment).toBeLessThan(2);
     await snap('books');
     await page.getByRole('button', { name: '列表', exact: true }).click();
     await snap('books-list');
+    for (const size of [{ width: 1280, height: 720 }, { width: 760, height: 620 }]) {
+      await page.setViewportSize(size);
+      const workspace = page.locator('.app-shell__page');
+      const filters = page.locator('.library-controls');
+      await workspace.evaluate(el => { el.scrollTop = 0; });
+      const before = (await filters.boundingBox())!;
+      expect(before.y + before.height).toBeLessThan(size.height * .48);
+      await workspace.evaluate(el => { el.scrollTop = 520; });
+      await expect.poll(() => workspace.evaluate(el => el.scrollTop)).toBeGreaterThan(120);
+      await expect(page.locator('.shelf-header')).toHaveCSS('background-color', 'rgb(16, 33, 58)');
+      const after = (await filters.boundingBox())!;
+      expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+      await expect(filters.getByRole('button', { name: '星标', exact: true })).toBeInViewport();
+      await filters.getByRole('button', { name: '切换排序方向' }).click();
+      await expect.poll(() => workspace.evaluate(el => el.scrollTop)).toBe(0);
+    }
+    await page.setViewportSize({ width: 480, height: 440 });
+    await expect(viewTools.getByRole('button', { name: '列表', exact: true })).toBeInViewport();
+    await expect(page.getByRole('button', { name: '编辑书架', exact: true })).toBeInViewport();
+    await snap('shelf-narrow-tools');
+    await page.emulateMedia({ forcedColors: 'active' });
+    await expect(heading).toHaveCSS('animation-name', 'none');
+    expect(await heading.evaluate(el => getComputedStyle(el).webkitTextFillColor)).not.toBe('rgba(0, 0, 0, 0)');
+    await page.emulateMedia({ forcedColors: 'none' });
+    await page.setViewportSize({ width: 1440, height: 1000 });
     await page.getByRole('searchbox', { name: '搜索全部书籍' }).fill('夜空');
+    await expect(resultCount).toHaveText('显示 3 / 8 本');
     await page.getByRole('button', { name: '我的珍藏', exact: true }).click();
     await snap('collections');
     await page.getByRole('button', { name: '新建珍藏', exact: true }).click();
@@ -105,7 +206,18 @@ test('production library theme, settings, collections and responsive layouts', a
     await snap('crystal-detail-settings');
     await page.getByRole('button', { name: '未整理', exact: true }).click();
     await snap('unorganized');
-    await page.getByRole('button', { name: /检查系列/ }).first().click();
+    await page.setViewportSize({ width: 720, height: 520 });
+    const reviewEntry = page.getByRole('button', { name: /检查系列/ }).first();
+    await reviewEntry.scrollIntoViewIfNeeded();
+    const beforeReview = await page.locator('.app-shell__page').evaluate(element => element.scrollTop);
+    expect(beforeReview).toBeGreaterThan(0);
+    await reviewEntry.click();
+    const backToSuggestions = page.getByRole('button', { name: '返回建议', exact: true });
+    await expect(backToSuggestions).toBeInViewport();
+    await page.getByRole('button', { name: '未整理', exact: true }).click();
+    await backToSuggestions.click();
+    await expect.poll(() => page.locator('.app-shell__page').evaluate(element => element.scrollTop)).toBeCloseTo(beforeReview, 0);
+    await reviewEntry.click();
     await snap('series-review');
     await page.setViewportSize({ width: 760, height: 820 });
     await snap('narrow-review');
@@ -140,6 +252,10 @@ test('production library theme, settings, collections and responsive layouts', a
     await page.getByRole('switch', { name: '流光动效' }).click();
     await expect(page.locator('.living-sky')).toHaveAttribute('data-flight', 'paused');
     await expect.poll(trailPixels).toBe(0);
+    await page.getByRole('button', { name: '书房', exact: true }).click();
+    await expect(orbits.first()).toBeVisible();
+    await expect.poll(runningOrbits).toBe(0);
+    await page.getByRole('button', { name: '设置', exact: true }).click();
     await page.getByRole('switch', { name: '收起侧栏' }).click();
     await expect(page.locator('.app-shell')).toHaveAttribute('data-collapsed', 'true');
     await page.getByRole('button', { name: /语句库/ }).click();
@@ -148,6 +264,7 @@ test('production library theme, settings, collections and responsive layouts', a
     await page.getByRole('switch', { name: '收起侧栏' }).click();
     await page.getByRole('button', { name: '全部书籍', exact: true }).click();
     await expect(page.getByRole('searchbox')).toHaveValue('夜空');
+    await expect(heading).toHaveCSS('animation-name', 'none');
     await page.setViewportSize({ width: 760, height: 820 });
     await snap('narrow-books');
     await page.reload();

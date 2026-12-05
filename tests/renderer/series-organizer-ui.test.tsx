@@ -50,6 +50,32 @@ it("lets the user remove a wrong suggestion and search for a missing volume befo
   await waitFor(() => expect(add).toHaveBeenCalledWith("old", ["first", "missing"]));
 });
 
+it("files the suggested volumes in order and appends deliberate selections in the order chosen", async () => {
+  const first = book("first", "星河物语 第一卷");
+  const third = book("third", "星河物语 第3巻");
+  const bonusA = book("bonus-a", "星河外篇 甲");
+  const bonusB = book("bonus-b", "星河外篇 乙");
+  const add = vi.fn(async () => collection("new", "星河物语", []));
+  render(<UncategorizedPage
+    books={[third, first]}
+    libraryBooks={[bonusA, third, bonusB, first]}
+    collections={[]}
+    busy={false}
+    onOpen={vi.fn()}
+    onGetMemberships={vi.fn(async () => [])}
+    onGetCollection={vi.fn()}
+    onCreateCollection={vi.fn(async () => collection("new", "星河物语", []))}
+    onAddBooksToCollection={add}
+  />);
+
+  fireEvent.click(screen.getByRole("button", { name: /检查系列.*星河物语/ }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找漏掉的书" }), { target: { value: "星河外篇" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /星河外篇 乙/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /星河外篇 甲/ }));
+  fireEvent.click(screen.getByRole("button", { name: /确认.*珍藏/ }));
+  await waitFor(() => expect(add).toHaveBeenCalledWith("new", ["first", "third", "bonus-b", "bonus-a"]));
+});
+
 it("filters unorganized books and selects only the visible results for manual filing", async () => {
   const first = book("first", "星河物语 第1卷");
   const second = book("second", "夜航记");
@@ -137,6 +163,9 @@ it("warns about a different library record with the same title without blocking 
 
   fireEvent.click(screen.getByRole("button", { name: /检查系列.*星河物语/ }));
   expect(await screen.findByText("与珍藏现有书籍同名，请核对")).toBeInTheDocument();
+  const alternate = screen.getByRole("checkbox", { name: /星河物语 第1卷/ });
+  expect(alternate).not.toBeChecked();
+  fireEvent.click(alternate);
   fireEvent.click(screen.getByRole("button", { name: "确认加入珍藏" }));
-  await waitFor(() => expect(add).toHaveBeenCalledWith("old", ["new-1", "new-2"]));
+  await waitFor(() => expect(add).toHaveBeenCalledWith("old", ["new-2", "new-1"]));
 });

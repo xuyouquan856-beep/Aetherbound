@@ -50,6 +50,7 @@ const EpubSearchResultSchema = z.object({
 }).strict();
 
 export const EpubRunnerCommandSchema = z.discriminatedUnion("command", [
+  z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("scrollPixels"), pixels: z.number().min(1).max(100) }).strict(),
   z.object({
     channel: z.literal("reader-epub-command"),
     ...IdentityFields,
@@ -63,7 +64,8 @@ export const EpubRunnerCommandSchema = z.discriminatedUnion("command", [
       linear: z.boolean(),
     }).strict()),
   }).strict(),
-  z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("navigate"), href: z.string().min(1).max(2048) }).strict(),
+  z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("navigate"), href: z.string().min(1).max(2048), remember: z.boolean().optional() }).strict(),
+  z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("seek"), fraction: z.number().min(0).max(1) }).strict(),
   z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("next") }).strict(),
   z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("previous") }).strict(),
   z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("applyLayout"), appearance: ReadingAppearanceSchema, transactionId: z.number().int().positive() }).strict(),
@@ -87,18 +89,19 @@ export const EpubRunnerPhaseSchema = z.enum([
 export type EpubRunnerPhase = z.infer<typeof EpubRunnerPhaseSchema>;
 
 export const EpubRunnerEventSchema = z.discriminatedUnion("event", [
+  z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("user-input") }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("ready") }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("phase"), phase: EpubRunnerPhaseSchema }).strict(),
-  z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("relocated"), location: EpubReadingLocationSchema }).strict(),
+  z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("relocated"), location: EpubReadingLocationSchema, tocHref: z.string().max(2048).optional() }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("layout-started"), transactionId: z.number().int().positive() }).strict(),
-  z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("layout-settled"), transactionId: z.number().int().positive(), location: EpubReadingLocationSchema }).strict(),
+  z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("layout-settled"), transactionId: z.number().int().positive(), location: EpubReadingLocationSchema, tocHref: z.string().max(2048).optional() }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("history-state"), canGoBack: z.boolean(), canGoForward: z.boolean() }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("keystroke"), binding: KeyBindingSchema }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("selection"), selection: EpubSelectionSchema.nullable() }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("content-click") }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("mark-click"), id: z.string().min(1).max(128) }).strict(),
   z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("search-results"), requestId: z.number().int().positive(), results: z.array(EpubSearchResultSchema).max(2000) }).strict(),
-  z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("error"), code: z.enum(["INVALID_PACKAGE", "RESOURCE_BLOCKED", "SOURCE_CHANGED"]), message: z.string().max(240) }).strict(),
+  z.object({ channel: z.literal("reader-epub-event"), ...IdentityFields, event: z.literal("error"), code: z.enum(["INVALID_PACKAGE", "RESOURCE_BLOCKED", "SOURCE_CHANGED", "READ_TIMEOUT"]), message: z.string().max(240) }).strict(),
 ]);
 export type EpubRunnerEvent = z.infer<typeof EpubRunnerEventSchema>;
 export type EpubRunnerEventPayload = StripEnvelope<EpubRunnerEvent>;

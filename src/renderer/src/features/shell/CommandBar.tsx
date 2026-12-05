@@ -10,17 +10,21 @@ type CommandBarProps = {
     onChange(value: string): void;
   };
   busy: boolean;
+  onOpenCommands?(): void;
   onImportFiles(): void;
   onImportFolder(): void;
   onImportOrganizedFolder(): void;
+  onChooseEncoding?(): void;
 };
 
 export function CommandBar({
   search,
   busy,
+  onOpenCommands,
   onImportFiles,
   onImportFolder,
   onImportOrganizedFolder,
+  onChooseEncoding,
 }: CommandBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -59,6 +63,17 @@ export function CommandBar({
       </div>}
 
       <div className="command-bar__actions" ref={menuRef}>
+        {onOpenCommands && <button
+          className="button command-bar__palette-trigger"
+          type="button"
+          aria-label="快捷命令"
+          title="快捷命令（Ctrl+K）"
+          aria-haspopup="dialog"
+          aria-keyshortcuts="Control+K Meta+K"
+          onClick={onOpenCommands}
+        >
+          <MagnifyingGlass size={19} aria-hidden="true" />
+        </button>}
         <div className="dropdown">
           <button
             className="button button--primary command-bar__import-trigger"
@@ -87,6 +102,10 @@ export function CommandBar({
                 <FilePlus size={18} />
                 <span>导入书籍文件</span>
               </button>
+              {onChooseEncoding && <button className="dropdown-item" role="menuitem" type="button" onClick={() => {
+                setMenuOpen(false);
+                onChooseEncoding();
+              }}><FilePlus size={18} /><span>按编码导入 TXT</span></button>}
               <button
                 className="dropdown-item"
                 role="menuitem"

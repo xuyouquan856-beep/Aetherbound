@@ -1,3 +1,28 @@
+const quoteLimit = 256;
+
+function normalizeSpace(value: string) {
+  return value.replace(/\s+/g, " ");
+}
+
+export function quoteFromRange(range: Range | undefined) {
+  if (!range) return { exact: "", prefix: "", suffix: "" };
+  const text = normalizeSpace(range.toString());
+  const exact = text.trimStart().slice(0, quoteLimit).trimEnd();
+  if (!exact) return { exact: "", prefix: "", suffix: "" };
+  const first = text.indexOf(exact);
+  const before = range.startContainer.nodeType === Node.TEXT_NODE
+    ? (range.startContainer.textContent ?? "").slice(Math.max(0, range.startOffset - quoteLimit), range.startOffset)
+    : "";
+  const after = range.endContainer.nodeType === Node.TEXT_NODE
+    ? (range.endContainer.textContent ?? "").slice(range.endOffset, range.endOffset + quoteLimit)
+    : "";
+  return {
+    exact,
+    prefix: normalizeSpace(before + text.slice(0, first)).slice(-quoteLimit),
+    suffix: normalizeSpace(text.slice(first + exact.length, first + exact.length + quoteLimit) + after).slice(0, quoteLimit),
+  };
+}
+
 /** Locate a normalized quote across inline text nodes without guessing among duplicates. */
 export function findQuoteRange(doc: Document, exact: string, prefix = "", suffix = ""): Range | null {
   const wanted = exact.replace(/\s+/g, " ").trim();

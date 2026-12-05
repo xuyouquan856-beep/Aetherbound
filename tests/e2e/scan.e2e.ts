@@ -3,6 +3,30 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+async function launchScan(dataRoot: string, libraryRoot: string) {
+  const application = await electron.launch({
+    args: [resolve("out/main/index.js")],
+    env: { ...process.env, READER_DATA_ROOT: dataRoot },
+  });
+  try {
+    // Stand in for the native folder picker. The remaining work uses the real app.
+    await application.evaluate(async ({ dialog }, folder) => {
+      (dialog as unknown as { showOpenDialog: unknown }).showOpenDialog = async () => ({
+        canceled: false, filePaths: [folder],
+      });
+    }, libraryRoot);
+    const page = await application.firstWindow();
+    await page.waitForURL((url) => url.protocol === "reader-app:");
+    await page.waitForLoadState("domcontentloaded");
+    await page.setViewportSize({ width: 1500, height: 1000 });
+    await page.getByRole("button", { name: /扫描书库/ }).first().click({ force: true, timeout: 60_000 });
+    return { application, page };
+  } catch (error) {
+    await application.close();
+    throw error;
+  }
+}
+
 /**
  * The scan screen, end to end, following the path a user actually takes.
  *
@@ -30,31 +54,8 @@ test("scans a folder, explains what it found, and imports on request", async () 
 
   const before = (await readdir(libraryRoot, { recursive: true })).sort();
 
-  const application = await electron.launch({
-    args: [resolve("out/main/index.js")],
-    env: { ...process.env, READER_DATA_ROOT: dataRoot },
-  });
-
+  const { application, page } = await launchScan(dataRoot, libraryRoot);
   try {
-    // The folder picker is a native dialog and cannot be driven from the test, so the
-    // main process gets a stand-in that returns the fixture. Everything after this
-    // point is the real code path.
-    await application.evaluate(async ({ dialog }, folder) => {
-      (dialog as unknown as { showOpenDialog: unknown }).showOpenDialog = async () => ({
-        canceled: false,
-        filePaths: [folder],
-      });
-    }, libraryRoot);
-
-    const page = await application.firstWindow();
-    await page.waitForURL((url) => url.protocol === "reader-app:");
-    await page.waitForLoadState("domcontentloaded");
-    await page.setViewportSize({ width: 1500, height: 1000 });
-
-    const sidebar = page.getByRole("button", { name: /扫描书库/ }).first();
-    await sidebar.waitFor({ timeout: 60_000 });
-    await sidebar.click({ force: true });
-
     // Before a folder is chosen the page explains itself and asks for one thing.
     await expect(page.getByRole("heading", { name: "先选择一个文件夹" })).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(/不会移动或删除任何文件/)).toBeVisible();
@@ -97,12 +98,40 @@ test("scans a folder, explains what it found, and imports on request", async () 
     await expect(summary).toContainText("3");
 
     await page.getByRole("button", { name: "书房" }).first().click({ force: true });
-    await page.waitForTimeout(1000);
     await page.getByRole("button", { name: /全部书籍/ }).first().click({ force: true });
-    await expect(page.getByText(/共 3 本本地藏书/u)).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: /^打开《.+》$/u })).toHaveCount(3, { timeout: 20_000 });
 
     // Importing changes the library, never the folder it read from.
     expect((await readdir(libraryRoot, { recursive: true })).sort()).toEqual(before);
+  } finally {
+    await application.close();
+    await rm(dataRoot, { recursive: true, force: true });
+    await rm(libraryRoot, { recursive: true, force: true });
+  }
+});
+
+test("lists and imports all 205 books across the 200-row boundary", async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), "aetherbound-scan-data-"));
+  const libraryRoot = await mkdtemp(join(tmpdir(), "aetherbound-scan-books-"));
+  await Promise.all(Array.from({ length: 205 }, (_, index) => {
+    const stem = `book-${String(index).padStart(3, "0")}`;
+    return writeFile(join(libraryRoot, `${stem}.txt`), `${stem}\n\n每本的独立正文 ${index}。`);
+  }));
+  const { application, page } = await launchScan(dataRoot, libraryRoot);
+  try {
+    await page.getByRole("button", { name: "选择文件夹" }).first().click();
+    await page.getByRole("button", { name: "开始扫描" }).click();
+    const importAll = page.getByRole("button", { name: /导入全部 205 本/u });
+    await expect(importAll).toBeVisible({ timeout: 60_000 });
+    await page.getByRole("button", { name: "下一页" }).click();
+    await expect(page.getByText("book-100.txt", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "下一页" }).click();
+    await expect(page.getByText("book-204.txt", { exact: true })).toBeVisible();
+    await page.getByRole("checkbox", { name: "本页全选" }).check();
+    await expect(page.getByRole("button", { name: /导入所选（5）/u })).toBeEnabled();
+    await importAll.click();
+    await expect(page.getByText(/已导入 205 本/u)).toBeVisible({ timeout: 60_000 });
+    expect(await page.evaluate(async () => (await window.readerApi.library.list()).length)).toBe(205);
   } finally {
     await application.close();
     await rm(dataRoot, { recursive: true, force: true });

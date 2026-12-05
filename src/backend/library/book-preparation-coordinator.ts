@@ -31,7 +31,7 @@ export class BookPreparationCoordinator {
 
   constructor(
     private readonly jobs: BookPreparationJobRepository,
-    private readonly preparation: Pick<EpubPreparationService, "prepare">,
+    private readonly preparation: Pick<EpubPreparationService, "prepare"> & Partial<Pick<EpubPreparationService, "isCacheCurrent">>,
     runtime: Partial<Runtime> = {},
   ) {
     this.runtime = {
@@ -57,7 +57,10 @@ export class BookPreparationCoordinator {
     if (!job) {
       throw new ReaderError("BOOK_NOT_FOUND", "Book preparation job not found.");
     }
-    if (job.state === "ready") return;
+    if (job.state === "ready") {
+      if (this.preparation.isCacheCurrent?.(bookId, job.sourceRevision) !== false) return;
+      job = this.jobs.requeueMissingCache(bookId, job.sourceRevision, this.runtime.now());
+    }
     if (job.state === "error") {
       throw new ReaderError(
         job.errorCode ?? "INTERNAL_ERROR",

@@ -35,15 +35,36 @@ export const ReadingRecordSchema = SaveReadingRecordSchema.extend({
 }).strict();
 export type ReadingRecord = z.infer<typeof ReadingRecordSchema>;
 
-export const ListReadingRecordsSchema = z.object({
+/** The latest explicit edit wins; a thought breaks ties between legacy duplicates. */
+export function compareAnnotationVersions(a: Pick<ReadingRecord,"id"|"note"|"updatedAt">, b: Pick<ReadingRecord,"id"|"note"|"updatedAt">) {
+  return b.updatedAt.localeCompare(a.updatedAt) || Number(Boolean(b.note.trim()))-Number(Boolean(a.note.trim())) || b.id.localeCompare(a.id);
+}
+
+const RecordFilterSchema = z.object({
   bookId: z.string().min(1).max(128).optional(),
   kind: ReadingRecordKindSchema.optional(),
 }).strict();
+export const ListReadingRecordsSchema = z.union([RecordFilterSchema, z.object({
+  bookId: z.string().min(1).max(128),
+  relatedText: z.string().trim().min(1).max(100),
+}).strict()]);
 export type ListReadingRecords = z.infer<typeof ListReadingRecordsSchema>;
-export const RemoveReadingRecordSchema = z.object({ id: z.string().uuid() }).strict();
+export const RemoveReadingRecordSchema = z.object({ id: z.string().uuid(), includeAnchorGroup: z.boolean().optional() }).strict();
+
+export const ObsidianHandoffRequestSchema = z.object({
+  id: z.string().uuid(),
+  vault: z.string().trim().min(1).max(200).refine(value => !/[\u0000-\u001f]/.test(value)),
+  file: z.string().trim().min(1).max(300).refine(value =>
+    value.toLowerCase().endsWith(".md") && value.split("/").every(segment =>
+      segment.length > 0 && !segment.startsWith(".") && !/[ .]$/.test(segment)
+      && !/[<>:"\\|?*\u0000-\u001f]/.test(segment),
+    ), "Expected a vault-relative Markdown path"),
+}).strict();
+export type ObsidianHandoffRequest = z.infer<typeof ObsidianHandoffRequestSchema>;
 
 export type ReadingRecordsApi = {
   list(filter?: ListReadingRecords): Promise<ReadingRecord[]>;
   save(input: SaveReadingRecord): Promise<ReadingRecord>;
-  remove(request: { id: string }): Promise<void>;
+  remove(request: z.infer<typeof RemoveReadingRecordSchema>): Promise<void>;
+  sendToObsidian?(request: ObsidianHandoffRequest): Promise<void>;
 };

@@ -101,6 +101,20 @@ afterEach(() => {
 });
 
 describe("custom collections UI", () => {
+  it("orders mixed volume labels by their parsed volume number", async () => {
+    const volumes = [book("ten", "夜航 第十卷"), book("two", "夜航 Vol. 2"), book("one", "夜航 第一巻")];
+    const onReorder = vi.fn(async (_id: string, ids: string[]) =>
+      details({ books: ids.map(id => volumes.find(item => item.id === id)!) }));
+    render(<CollectionDetailPage collectionId="collection-1" libraryBooks={volumes} busy={false}
+      onGet={vi.fn(async () => details({ books: volumes }))} onRename={vi.fn()} onDelete={vi.fn()}
+      onAddBooks={vi.fn()} onRemoveBooks={vi.fn()} onReorder={onReorder}
+      onOpen={vi.fn()} onBack={vi.fn()} onDeleted={vi.fn()}
+      onChanged={vi.fn(async () => undefined)} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "按卷号排序" }));
+    await waitFor(() => expect(onReorder).toHaveBeenCalledWith("collection-1", ["one", "two", "ten"]));
+  });
+
   it("reorders collection books by dragging a handle onto another row", async () => {
     const onReorder = vi.fn(async (_id: string, ids: string[]) =>
       details({ books: ids.map((id) => threeBooks.find((item) => item.id === id)!) }));

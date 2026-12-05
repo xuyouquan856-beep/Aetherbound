@@ -1,4 +1,5 @@
 import { basename, join } from "node:path";
+import { lstat } from "node:fs/promises";
 import {
   LibraryScanCounters,
   LibraryScanPhase,
@@ -69,10 +70,9 @@ export class ScanJobService {
 
     const newJob = this.deps.jobs.create(root.id, now);
     const snapshot = this.deps.jobs.toPublicSnapshot(newJob, root.displayName);
-    this.emit(snapshot);
-
     const handle: RuntimeHandle = { controller: new AbortController(), paused: false, resumeWaiters: [] };
     this.runtime.set(newJob.id, handle);
+    this.emit(snapshot);
     handle.runPromise = this.runPipeline(newJob.id, root.id, root.rootPath, root.displayName, handle);
     return snapshot;
   }
@@ -116,9 +116,9 @@ export class ScanJobService {
     if (job.state === "recoverable") {
       const updated = this.deps.jobs.update(jobId, { state: "running", lastHeartbeatAt: this.deps.now() });
       const snap = this.deps.jobs.toPublicSnapshot(updated, root.displayName);
-      this.emit(snap);
       const handle: RuntimeHandle = { controller: new AbortController(), paused: false, resumeWaiters: [] };
       this.runtime.set(jobId, handle);
+      this.emit(snap);
       // Resume from the persisted phase
       handle.runPromise = this.runPipeline(jobId, root.id, root.rootPath, root.displayName, handle, updated.phase);
       return snap;
@@ -152,6 +152,7 @@ export class ScanJobService {
   private async runPipeline(jobId: string, rootId: string, rootPath: string, rootName: string, handle: RuntimeHandle, startPhase?: LibraryScanPhase): Promise<void> {
     const phase = startPhase ?? "inventory";
     try {
+      handle.controller.signal.throwIfAborted();
       if (phase === "inventory") {
         await this.runInventoryPhase(jobId, rootId, rootPath, rootName, handle);
         handle.controller.signal.throwIfAborted();
@@ -213,6 +214,7 @@ export class ScanJobService {
       }
     } finally {
       this.runtime.delete(jobId);
+      this.lastEmission.delete(jobId);
     }
   }
 
@@ -248,6 +250,7 @@ export class ScanJobService {
     let batch: InventoryEntryInput[] = [];
 
     const flushBatch = () => {
+      handle.controller.signal.throwIfAborted();
       if (batch.length === 0) return;
       try {
         const outcome = this.deps.inventory.upsertSeenBatch(rootId, jobId, batch, now());
@@ -294,37 +297,47 @@ export class ScanJobService {
     // stays the real workload size no matter how many pages the loop needs.
     counters.metadataTotal = this.deps.inventory.countMetadataPending(rootId);
 
-    // Rows that fail extraction keep metadata_json NULL, so they would be served on
-    // every page and the loop would never drain. Already-attempted ids are excluded in
-    // the query rather than filtered afterwards: SQL applies LIMIT first, so filtering
-    // in memory lets repeat rows consume page capacity and the final page can come back
-    // empty while rows remain. Failures stay queued for the next scan.
-    const attempted: string[] = [];
+    // A path cursor advances past failed rows, leaving them available for the next
+    // scan without growing a SQL parameter for every book already attempted.
+    let afterPath: string | undefined;
 
     for (;;) {
       await this.waitIfPaused(handle);
       handle.controller.signal.throwIfAborted();
 
-      const workItems = this.deps.inventory.listMetadataWork(rootId, 500, attempted);
+      const workItems = this.deps.inventory.listMetadataWork(rootId, 500, afterPath);
       if (workItems.length === 0) break;
-      for (const item of workItems) attempted.push(item.id);
+      afterPath = workItems.at(-1)!.relativePath;
 
       for (const item of workItems) {
         await this.waitIfPaused(handle);
-        handle.controller.signal.throwIfAborted();
+        const signal = handle.controller.signal;
+        signal.throwIfAborted();
         try {
-          const fp = await quickFingerprint(join(rootPath, item.relativePath));
-          this.deps.inventory.saveFingerprint(item.id, fp.version, fp.fingerprint, now());
+          const absolutePath = join(rootPath, item.relativePath);
+          const fp = await quickFingerprint(absolutePath);
+          signal.throwIfAborted();
+          if (!fp.isFile || fp.fileSize !== item.fileSize || fp.modifiedAt !== item.modifiedAt) {
+            throw new ReaderError("SOURCE_CHANGED", "FILE_CHANGED_DURING_SCAN");
+          }
           const metadata = await this.deps.metadataExtractor.extract({
-            absolutePath: join(rootPath, item.relativePath),
+            absolutePath,
             displayFileName: item.relativePath,
             format: item.format,
           });
-          this.deps.inventory.saveMetadata(item.id, metadata, now());
-          counters.metadataProcessed++;
-        } catch {
-          this.deps.inventory.markMetadataError(item.id, "METADATA_FAILED", now());
-          counters.metadataErrors++;
+          signal.throwIfAborted();
+          const facts = await lstat(absolutePath);
+          signal.throwIfAborted();
+          if (!facts.isFile() || facts.size !== item.fileSize || facts.mtime.toISOString() !== item.modifiedAt) {
+            throw new ReaderError("SOURCE_CHANGED", "FILE_CHANGED_DURING_SCAN");
+          }
+          if (this.deps.inventory.saveScanMetadata(item, jobId, fp, metadata, now())) {
+            counters.metadataProcessed++;
+          }
+        } catch (cause) {
+          signal.throwIfAborted();
+          const code = cause instanceof ReaderError && cause.code === "SOURCE_CHANGED" ? cause.code : "METADATA_FAILED";
+          if (this.deps.inventory.markScanMetadataError(item, jobId, code, now())) counters.metadataErrors++;
         }
         counters.processed++;
         this.persist(jobId, rootName, counters);
@@ -354,7 +367,9 @@ export class ScanJobService {
       now: now(),
       libraryLink: this.deps.loadLibraryLinks(),
       inventory: this.deps.inventory,
+      signal: handle.controller.signal,
     });
+    handle.controller.signal.throwIfAborted();
     counters.resolutionFindings = result.findings.length;
     // Files whose full content was read to prove a duplicate. Reported rather than
     // silently absorbed, because it is what the phase actually spends its time on.
@@ -373,6 +388,7 @@ export class ScanJobService {
     const now = () => this.deps.now();
 
     await this.waitIfPaused(handle);
+    handle.controller.signal.throwIfAborted();
     this.deps.jobs.update(jobId, { phase: "agent_resolution", lastHeartbeatAt: now() });
 
     // Query all needs_review findings for this root and map to agent shape
@@ -427,6 +443,7 @@ export class ScanJobService {
       }
     }
 
+    handle.controller.signal.throwIfAborted();
     this.deps.jobs.update(jobId, { counters, lastHeartbeatAt: now() });
     this.flushCounters(jobId, _rootName, counters, now());
   }

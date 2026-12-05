@@ -1,4 +1,4 @@
-.window-titlebar { position: fixed; inset: 0 0 auto; height: 34px; z-index: 10000; background: #10213a; color: #b8def5; display: flex; align-items: center; padding: 0 150px 0 18px; font: italic 13px Georgia,serif; -webkit-app-region: drag; user-select: none; }
+.window-titlebar { position: fixed; inset: 0 0 auto; height: 34px; z-index: 10000; display: flex; align-items: center; padding: 0 150px 0 18px; font: italic 13px Georgia,serif; -webkit-app-region: drag; user-select: none; }
 html, body { height: 100%; overflow: hidden; }
 body { padding: 0; }
 #root { height: 100dvh; min-height: 0; padding-top: 34px; box-sizing: border-box; overflow: hidden; }

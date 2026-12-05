@@ -1,8 +1,8 @@
-import { open as fsOpen, readFile as fsReadFile } from "node:fs/promises";
+import { open as fsOpen, readFile as fsReadFile, stat } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import JSZip from "jszip";
 import { ReaderError } from "../../shared/errors.js";
-import { enforceArchiveBudget } from "../../formats/epub/archive-policy.js";
+import { DEFAULT_EPUB_BUDGET, enforceArchiveBudget, readArchiveText } from "../../formats/epub/archive-policy.js";
 import { EpubPolicyError } from "../../formats/epub/errors.js";
 import type { InventoryMetadata } from "../../shared/contracts.js";
 
@@ -63,6 +63,9 @@ async function extractEpubMetadata(absolutePath: string): Promise<{
   language: string | null;
   identifier: string | null;
 }> {
+  const facts = await stat(absolutePath).catch(() => null);
+  if (!facts?.isFile()) throw new ReaderError("FILE_NOT_READABLE", "Cannot read EPUB file");
+  if (facts.size > DEFAULT_EPUB_BUDGET.maxSourceBytes) throw new ReaderError("ARCHIVE_LIMIT", "EPUB source exceeds its budget");
   let zipData: Uint8Array;
   try {
     zipData = new Uint8Array(await fsReadFile(absolutePath));
@@ -104,7 +107,7 @@ async function extractEpubMetadata(absolutePath: string): Promise<{
 
   let containerXml: string;
   try {
-    containerXml = await containerFile.async("text");
+    containerXml = await readArchiveText(containerFile, 1024 * 1024);
   } catch {
     throw new ReaderError("FILE_NOT_READABLE", "Failed to read META-INF/container.xml");
   }
@@ -130,7 +133,7 @@ async function extractEpubMetadata(absolutePath: string): Promise<{
 
   let opfXml: string;
   try {
-    opfXml = await opfFile.async("text");
+    opfXml = await readArchiveText(opfFile, 5 * 1024 * 1024);
   } catch {
     throw new ReaderError("FILE_NOT_READABLE", "Failed to read OPF file");
   }

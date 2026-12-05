@@ -1,10 +1,11 @@
 import { CrystalAppearanceSettings } from "../library/CrystalAppearanceSettings.js";
-import { usePageTransition } from "./usePageTransition.js";
 import type { BookSummary, ReaderShortcutProfileV1, ReadingAppearance } from "../../../../shared/contracts.js";
 import { HomeDisplaySettings } from "./HomeDisplaySettings.js";
 import { ShortcutEditor } from "../reader/ShortcutEditor.js";
-import { ArrowLeft, ArrowRight, Moon, Quotes, SidebarSimple, SlidersHorizontal, Sparkle, Sun, TextAa } from "@phosphor-icons/react";
-import { useEffect, useState, useRef, type ReactNode } from "react";
+import { ArrowCounterClockwise, ArrowLeft, ArrowRight, DownloadSimple, Moon, Quotes, SidebarSimple, SlidersHorizontal, Sparkle, Sun, TextAa } from "@phosphor-icons/react";
+import { useLayoutEffect, useState, useRef, type ReactNode } from "react";
+
+type SettingsSubpage = "quotes" | "reading";
 
 export function LibrarySettings({
   books,
@@ -12,7 +13,7 @@ export function LibrarySettings({
   collapsed,
   onMotion,
   onCollapsed,
-  initialSubpage = null,
+  subpage,
   onSubpageChange,
   appearance,
   onAppearanceChange,
@@ -25,34 +26,58 @@ export function LibrarySettings({
   collapsed: boolean;
   onMotion(): void;
   onCollapsed(): void;
-  initialSubpage?: "quotes" | "reading" | null;
-  onSubpageChange?(subpage: "quotes" | "reading" | null): void;
+  subpage: SettingsSubpage | null;
+  onSubpageChange(subpage: SettingsSubpage | null): void;
   appearance?: ReadingAppearance;
   onAppearanceChange?(next: ReadingAppearance): void;
   shortcuts?: ReaderShortcutProfileV1;
   onShortcutsChange?(next: ReaderShortcutProfileV1): void;
   children: ReactNode;
 }) {
-  const [subpage, setSubpage] = useState<"quotes" | "reading" | null>(initialSubpage);
-  const surface = useRef<HTMLElement>(null);
-  useEffect(() => {
-    setSubpage(initialSubpage);
-  }, [initialSubpage]);
-  const changeSubpage = (next: "quotes" | "reading" | null) => {
-    setSubpage(next);
-    onSubpageChange?.(next);
+  const [backupAction, setBackupAction] = useState<"export" | "restore" | null>(null);
+  const [backupStatus, setBackupStatus] = useState("");
+  const quotesEntry = useRef<HTMLButtonElement>(null);
+  const readingEntry = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<SettingsSubpage | null>(null);
+  useLayoutEffect(() => {
+    if (subpage || !returnFocus.current) return;
+    const entry = returnFocus.current === "quotes" ? quotesEntry : readingEntry;
+    entry.current?.focus({ preventScroll: true });
+    returnFocus.current = null;
+  }, [subpage]);
+  const back = () => {
+    returnFocus.current = subpage;
+    onSubpageChange(null);
   };
-  usePageTransition(surface, subpage ?? "settings", false);
-  if (subpage === "quotes") return <section ref={surface} className="library-settings__quotes">
-    <button className="text-action settings-back" onClick={() => changeSubpage(null)}><ArrowLeft size={18} />返回设置</button>
+  const backup = window.readerApi?.app;
+  async function runBackup(restore: boolean) {
+    setBackupAction(restore ? "restore" : "export");
+    setBackupStatus("");
+    try {
+      const preferences = Object.fromEntries(Object.keys(localStorage)
+        .filter(key => key.startsWith("aetherbound."))
+        .map(key => [key, localStorage.getItem(key) ?? ""]));
+      if (restore) {
+        if (await backup?.restoreLibraryBackup?.(preferences)) setBackupStatus("已安排还原。请关闭并重新打开 Aetherbound，完成还原前请勿继续整理书库。");
+      } else {
+        if (await backup?.exportLibraryBackup?.(preferences)) setBackupStatus("书库备份已保存。");
+      }
+    } catch {
+      setBackupStatus(restore ? "无法还原所选文件。请检查书库备份的版本和完整性。" : "无法保存备份。请确认目标可写并选择一个新文件名。");
+    } finally {
+      setBackupAction(null);
+    }
+  }
+  if (subpage === "quotes") return <section className="library-settings__quotes">
+    <button type="button" className="text-action settings-back" onClick={back}><ArrowLeft size={18} />返回设置</button>
     {children}
   </section>;
   if (subpage === "reading" && appearance && onAppearanceChange && shortcuts && onShortcutsChange) {
     const update = <K extends keyof ReadingAppearance>(key: K, value: ReadingAppearance[K]) => {
       onAppearanceChange({ ...appearance, [key]: value });
     };
-    return <section ref={surface} className="library-settings" aria-labelledby="reading-settings-title">
-      <button className="text-action settings-back" onClick={() => changeSubpage(null)}><ArrowLeft size={18} />返回设置</button>
+    return <section className="library-settings" aria-labelledby="reading-settings-title">
+      <button type="button" className="text-action settings-back" onClick={back}><ArrowLeft size={18} />返回设置</button>
       <header className="library-settings__header"><span className="library-page-index">06 · A</span><h1 id="reading-settings-title">阅读偏好与快捷键</h1><span className="library-page-rule" /></header>
       <p className="library-settings__intro">调整阅读器默认排版、主题与快捷键，修改即时生效。</p>
       <div className="appearance-form">
@@ -104,7 +129,7 @@ export function LibrarySettings({
       </div>
     </section>;
   }
-  return <section ref={surface} className="library-settings" aria-labelledby="settings-title">
+  return <section className="library-settings" aria-labelledby="settings-title">
     <header className="library-settings__header"><span className="library-page-index">06</span><h1 id="settings-title">设置</h1><span className="library-page-rule" /></header>
     <p className="library-settings__intro">让书房按你的习惯展开。</p>
     <h2>界面与动效</h2>
@@ -112,10 +137,25 @@ export function LibrarySettings({
     <div className="settings-row"><SidebarSimple size={24} /><div><h3>收起侧栏</h3><p>保留导航图标，为书架腾出更多空间。</p></div><button className="settings-switch" role="switch" aria-label="收起侧栏" aria-checked={collapsed} onClick={onCollapsed}><i /></button></div>
     <CrystalAppearanceSettings books={books} />
     <HomeDisplaySettings books={books} />
+    {backup?.exportLibraryBackup && backup.restoreLibraryBackup && <section className="library-backup" aria-labelledby="library-backup-title">
+      <h2 id="library-backup-title">书库备份与恢复</h2>
+      <p>保存书目、进度、标注、珍藏和偏好。原始书籍文件请另行备份。</p>
+      <div className="library-backup__actions">
+        <button className="button button--primary" type="button" disabled={backupAction !== null} onClick={() => void runBackup(false)}>
+          <DownloadSimple size={18} aria-hidden="true" />导出书库备份
+        </button>
+        <button className="button" type="button" disabled={backupAction !== null} onClick={() => void runBackup(true)}>
+          <ArrowCounterClockwise size={18} aria-hidden="true" />从备份还原
+        </button>
+      </div>
+      <p className="library-backup__status" role="status">
+        {backupAction === "export" ? "正在导出备份…" : backupAction === "restore" ? "正在处理还原…" : backupStatus}
+      </p>
+    </section>}
     <h2>我的语句与阅读</h2>
-    <button className="settings-row settings-row--link" onClick={() => changeSubpage("quotes")}><Quotes size={24} /><span><strong>语句库</strong><small>管理摘录、导入喜欢的句子，设置首页轮换。</small></span><ArrowRight size={21} /></button>
+    <button ref={quotesEntry} type="button" className="settings-row settings-row--link" onClick={() => onSubpageChange("quotes")}><Quotes size={24} /><span><strong>语句库</strong><small>管理摘录、导入喜欢的句子，设置首页轮换。</small></span><ArrowRight size={21} /></button>
     {appearance && onAppearanceChange && shortcuts && onShortcutsChange && (
-      <button className="settings-row settings-row--link" onClick={() => changeSubpage("reading")}><SlidersHorizontal size={24} /><span><strong>阅读偏好与快捷键</strong><small>调整字号、行距、主题与翻页快捷键。</small></span><ArrowRight size={21} /></button>
+      <button ref={readingEntry} type="button" className="settings-row settings-row--link" onClick={() => onSubpageChange("reading")}><SlidersHorizontal size={24} /><span><strong>阅读偏好与快捷键</strong><small>调整字号、行距、主题与翻页快捷键。</small></span><ArrowRight size={21} /></button>
     )}
   </section>;
 }

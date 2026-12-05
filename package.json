@@ -2,7 +2,7 @@
   "name": "aetherbound",
   "productName": "Aetherbound",
   "description": "Aetherbound is a private local-first TXT and EPUB desktop reader.",
-  "version": "0.5.0-beta.2",
+  "version": "0.5.0-beta.19",
   "private": true,
   "author": "xuyouquan856-beep",
   "repository": "https://github.com/xuyouquan856-beep/Aetherbound",
@@ -28,6 +28,7 @@
     "@phosphor-icons/react": "2.1.10",
     "better-sqlite3": "13.0.1",
     "chardet": "2.2.0",
+    "cmdk": "1.1.1",
     "foliate-js": "1.0.1",
     "iconv-lite": "0.6.3",
     "jszip": "3.10.1",
@@ -37,9 +38,9 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
+    "@playwright/test": "1.61.1",
     "@testing-library/jest-dom": "6.9.1",
     "@testing-library/react": "16.3.2",
-    "@playwright/test": "1.61.1",
     "@types/better-sqlite3": "7.6.13",
     "@types/node": "24.10.13",
     "@types/react": "19.2.14",
@@ -60,6 +61,9 @@
       "better-sqlite3",
       "electron",
       "esbuild"
-    ]
+    ],
+    "patchedDependencies": {
+      "foliate-js@1.0.1": "patches/foliate-js@1.0.1.patch"
+    }
   }
 }

@@ -33,13 +33,13 @@
 .collection-shelf-card__copy em b { display: inline-block; }
 @media (hover:hover) {
   .app-shell :is(.button,.primary-button):hover:not(:disabled) { translate: 0 -1px; box-shadow: 0 4px 16px #82cfff20; }
-  .book-tile:not([data-selection-mode=true]) .book-tile__button:hover:not(:disabled) .book-cover { transform: translateY(-5px); box-shadow: 0 16px 30px #030c2555, 0 0 0 1px #b4eaff45; }
+  .book-tile:not([data-selection-mode=true], :where(.hero-cover *)) .book-tile__button:hover:not(:disabled) .book-cover { transform: translateY(-5px); box-shadow: 0 16px 30px #030c2555, 0 0 0 1px #b4eaff45; }
   .hero-cover .book-tile__button:hover:not(:disabled) .book-cover { transform: translateY(-3px); }
   .collection-shelf-card__button:hover .collection-shelf-card__art { translate: 0 -4px; }
   .collection-shelf-card__button:hover .collection-shelf-card__copy em b { translate: 2px -2px; }
   .text-action:hover svg { translate: 3px 0; }
 }
-.reader-transition-layer { transition: opacity 180ms var(--interaction-ease); }
+.reader-transition-layer { transition: opacity 85ms var(--interaction-ease); }
 .reader-toolbar button, .reader-selection-tools button { transition: background-color 130ms ease, color 130ms ease, scale 130ms var(--interaction-ease); }
 .reader-toolbar button:active,.reader-selection-tools button:active { scale: .96; }
 @media(prefers-reduced-motion:reduce) {

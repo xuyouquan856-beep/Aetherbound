@@ -93,7 +93,7 @@ export async function createCollectionFolderFixture() {
   await writeFile(join(folderRoot, "04-星海短篇副本.txt"), txt, "utf8");
   await writeFile(join(folderRoot, "05-损坏.epub"), "not-an-epub", "utf8");
   await writeFile(join(folderRoot, "cover.jpg"), COVER_PNG);
-  await createSimpleEpub(join(nestedRoot, "不应导入.epub"), "嵌套禁入", true);
+  await createSimpleEpub(join(nestedRoot, "子目录卷.epub"), "子目录卷", true);
 
   return {
     tempRoot,

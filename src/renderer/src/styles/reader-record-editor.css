@@ -1,0 +1,374 @@
+/* Task editors live beside the passage, on the same surface as reading notes. */
+.reader-shell .reader-inline-editor {
+  min-width: 0;
+  margin: 12px 0;
+  padding: 14px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.reader-inline-editor header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.reader-inline-editor header strong {
+  display: block;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.reader-inline-editor header span {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.reader-inline-editor header .icon-button {
+  flex: none;
+  padding: 4px;
+}
+.reader-editor-reference {
+  border-left: 2px solid var(--line-strong);
+  padding-left: 10px;
+  margin: 0 0 16px;
+}
+.reader-editor-reference blockquote {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reader-editor-reference blockquote[data-expanded="true"] {
+  display: block;
+  max-height: 240px;
+  overflow: auto;
+}
+.reader-editor-reference > button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  padding: 6px 0 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+.reader-editor-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.reader-editor-fields label {
+  display: block;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.reader-inline-editor :is(textarea, input:not([type])) {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 7px;
+  padding: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  font: 13px/1.7 var(--font-ui, system-ui);
+}
+.reader-inline-editor textarea {
+  resize: vertical;
+  min-height: 84px;
+  max-height: 400px;
+}
+.reader-inline-editor textarea::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+.reader-inline-editor :is(input, textarea, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.reader-inline-colors {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+.reader-inline-colors > span {
+  margin-right: 4px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+.reader-inline-colors button {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.reader-inline-colors button[aria-pressed="true"] {
+  border-color: var(--ink);
+}
+.reader-inline-colors button > span {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #70b4c7;
+}
+.reader-inline-colors button[data-color="yellow"] > span {
+  background: #cda650;
+}
+.reader-inline-colors button[data-color="pink"] > span {
+  background: #cb84ad;
+}
+.reader-inline-colors button > svg {
+  position: absolute;
+  inset: 7px;
+  color: #13232c;
+}
+.reader-inline-editor footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 16px;
+}
+.reader-inline-editor footer > span {
+  margin-right: auto;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+.reader-inline-editor footer button,
+.reader-editor-discard button {
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 12px var(--font-ui, system-ui);
+  cursor: pointer;
+}
+.reader-inline-editor button[type="submit"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on);
+}
+.reader-inline-editor button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.reader-inline-editor--quote .reader-editor-reference {
+  border: 0;
+  padding: 0;
+}
+.reader-inline-editor--quote .reader-editor-reference > svg {
+  color: var(--accent);
+  margin-bottom: 5px;
+}
+.reader-inline-editor--quote .reader-editor-reference blockquote {
+  font-size: 14px;
+  color: var(--ink);
+  -webkit-line-clamp: 4;
+}
+.reader-quote-display {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.reader-quote-display button {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 12px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink-muted);
+  text-align: left;
+  cursor: pointer;
+}
+.reader-quote-display button[aria-pressed="true"] {
+  border-color: var(--ink-muted);
+  color: var(--ink);
+  background: var(--surface);
+}
+.reader-quote-display strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.reader-quote-display span {
+  font-size: 10px;
+  line-height: 1.5;
+}
+.reader-quote-preview {
+  margin-top: 14px;
+  padding: 12px 0;
+  border-block: 1px solid var(--line);
+}
+.reader-quote-preview > span {
+  display: block;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+.reader-quote-preview blockquote {
+  margin: 7px 0 12px;
+  font-size: 13px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reader-quote-preview small {
+  display: block;
+  text-align: right;
+  color: var(--ink-muted);
+  font-size: 10px;
+}
+.reader-quote-remarks {
+  margin-top: 14px;
+  font-size: 12px;
+}
+.reader-quote-remarks summary {
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+.reader-quote-remarks label {
+  margin-top: 10px;
+}
+.reader-editor-validation {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--danger, var(--ink));
+}
+.reader-editor-discard {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-size: 12px;
+}
+.reader-editor-discard p {
+  margin: 0 0 8px;
+}
+.reader-editor-discard > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.reader-resume-editor {
+  margin: 0 14px 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.reader-notes-filter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.reader-notes-filter input {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent);
+  margin: 0;
+}
+.reader-notes-filter small {
+  color: var(--ink-muted);
+}
+.reader-shell .reader-record-categories button {
+  min-width: 0;
+  flex: 1;
+}
+.reader-record-actions > .reader-select:not(:last-child) {
+  margin-left: 0;
+}
+.reader-shell .reader-record-actions [aria-label="标记颜色"] {
+  width: auto;
+  font-size: 11px;
+}
+.reader-shell .reader-record-delete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+}
+.reader-record-delete > span {
+  flex-basis: 100%;
+  margin-bottom: 3px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.reader-shell .reader-record-delete button {
+  padding: 6px 10px;
+  min-height: 30px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 5px;
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.reader-select-popup[data-action] {
+  border-color: var(--line-strong);
+  padding: 4px;
+  box-shadow: 0 3px 8px #0002;
+}
+.reader-select-popup[data-action] [role="menuitem"] {
+  display: flex;
+  justify-content: flex-start;
+  text-align: left;
+  min-height: 32px;
+  padding: 7px 9px;
+  line-height: 1.5;
+  font-size: 12px;
+}
+.reader-select-popup[data-action] [data-tone="danger"] {
+  color: var(--danger, var(--ink));
+}
+@media (forced-colors: active) {
+  .reader-inline-colors button > span {
+    forced-color-adjust: none;
+  }
+  .reader-quote-display button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+  }
+}
+
+.reader-record-panel[data-editing="true"] .reader-record-controls {
+  display: none;
+}
+
+.reader-select-popup[data-action] [role="menuitem"] {
+  gap: 8px;
+}
+.reader-select-popup[data-action] [role="menuitem"] > svg {
+  margin-left: auto;
+  flex: none;
+}

@@ -1,4 +1,6 @@
+import { useReaderWidth, readerColumnCount } from "./useReaderWidth.js";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import type { ReaderErrorCode } from "../../../shared/errors.js";
 import type {
   EpubReadingLocationV1,
   ReadingLocationV1,
@@ -17,9 +19,11 @@ import {
 import type { ReaderMark, ReaderSearchResult, ReaderSelection } from "./reading-tools.js";
 
 export type EpubRenditionHandle = {
+  scrollPixels(pixels: number): void;
   next(): void;
   previous(): void;
-  navigate(href: string): void;
+  navigate(href: string, remember?: boolean): void;
+  seek(fraction: number): void;
   applyLayout(appearance: ReadingAppearance): void;
   historyBack(): void;
   historyForward(): void;
@@ -30,14 +34,15 @@ export type EpubRenditionHandle = {
 };
 
 type Props = {
+  onUserInput?(): void;
   publication: PublicationView;
   publicationBytes: Uint8Array;
   appearance: ReadingAppearance;
   restoreLocation: EpubReadingLocationV1 | null;
-  onLocation(location: EpubReadingLocationV1): void;
+  onLocation(location: EpubReadingLocationV1, tocHref?: string): void;
   onReady?(): void;
   onPhase?(phase: EpubRunnerPhase): void;
-  onError?(message: string): void;
+  onError?(message: string, code?: ReaderErrorCode): void;
   onKeystroke?(binding: KeyBinding): void;
   onHistoryState?(state: { canGoBack: boolean; canGoForward: boolean }): void;
   nonce?: string;
@@ -60,11 +65,17 @@ function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function EpubRendition({
-  publication, publicationBytes, appearance, restoreLocation, onLocation, onReady, onPhase, onError, onKeystroke,
+  onUserInput,
+  publication, publicationBytes, appearance: preferredAppearance, restoreLocation, onLocation, onReady, onPhase, onError, onKeystroke,
   onHistoryState, nonce: suppliedNonce,
   onSelection, onContentClick, onMarkClick,
 }, forwardedRef) {
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const width=useReaderWidth(frameRef);
+  const effectiveColumns=readerColumnCount(preferredAppearance.epubColumns,width,preferredAppearance.fontSize);
+  const appearance=useMemo(()=>({...preferredAppearance,epubColumns:effectiveColumns===2?"double" as const:"single" as const}),[preferredAppearance,effectiveColumns]);
+  const onUserInputRef = useRef(onUserInput); onUserInputRef.current = onUserInput;
+  const openingFrameRef = useRef(0);
   const nonceRef = useRef(suppliedNonce ?? createNonce());
   const readyRef = useRef(false);
   const layoutTransactionRef = useRef(0);
@@ -106,9 +117,11 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
   };
 
   useImperativeHandle(forwardedRef, () => ({
+    scrollPixels: pixels => { if (readyRef.current) post({ command: "scrollPixels", pixels }); },
     next: () => { if (readyRef.current) post({ command: "next" }); },
     previous: () => { if (readyRef.current) post({ command: "previous" }); },
-    navigate: (href) => { if (readyRef.current) post({ command: "navigate", href }); },
+    navigate: (href, remember) => { if (readyRef.current) post({ command: "navigate", href, ...(remember ? { remember } : {}) }); },
+    seek: (fraction) => { if (readyRef.current) post({ command: "seek", fraction }); },
     applyLayout: postLayout,
     historyBack: () => { if (readyRef.current) post({ command: "historyBack" }); },
     historyForward: () => { if (readyRef.current) post({ command: "historyForward" }); },
@@ -131,14 +144,26 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
 
   useEffect(() => {
     const frame = frameRef.current;
+    let paintFrame = 0;
     function onMessage(event: MessageEvent) {
       if (event.origin !== EPUB_RUNNER_ORIGIN || event.source !== frame?.contentWindow) return;
       const message = parseEpubRunnerEvent(event.data, identity);
+      if (message?.event === "user-input") {
+        onUserInputRef.current?.();
+        window.dispatchEvent(new Event("reader-user-activity"));
+      }
       if (message?.event === "ready") {
         const firstReady = !readyRef.current;
         readyRef.current = true;
         setReady(true);
-        if (firstReady) callbacksRef.current.onReady?.();
+        // Chromium throttles animation frames inside the initially transparent runner.
+        // The visible host owns the presentation clock, including the first paint.
+        if (firstReady) paintFrame = requestAnimationFrame(() => {
+          paintFrame = requestAnimationFrame(() => {
+            callbacksRef.current.onPhase?.("stable-paint");
+            callbacksRef.current.onReady?.();
+          });
+        });
       }
       if (message?.event === "phase") callbacksRef.current.onPhase?.(message.phase);
       if (message?.event === "layout-started"
@@ -149,14 +174,16 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
       if (message?.event === "relocated"
         && readyRef.current
         && (!layoutStartedRef.current || activeLayoutRef.current === null)) {
-        callbacksRef.current.onLocation(message.location);
+        if (message.tocHref) callbacksRef.current.onLocation(message.location, message.tocHref);
+        else callbacksRef.current.onLocation(message.location);
       }
       if (message?.event === "layout-settled"
         && readyRef.current
         && message.transactionId === latestLayoutRef.current) {
         activeLayoutRef.current = null;
         layoutStartedRef.current = false;
-        callbacksRef.current.onLocation(message.location);
+        if (message.tocHref) callbacksRef.current.onLocation(message.location, message.tocHref);
+        else callbacksRef.current.onLocation(message.location);
       }
       if (message?.event === "history-state" && readyRef.current) {
         callbacksRef.current.onHistoryState?.({
@@ -180,11 +207,14 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
       }
       if (message?.event === "error") {
         activeLayoutRef.current = null;
-        callbacksRef.current.onError?.(message.message);
+        callbacksRef.current.onError?.(message.message, message.code);
       }
     }
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      cancelAnimationFrame(paintFrame);
+      window.removeEventListener("message", onMessage);
+    };
   }, [identity]);
 
   useEffect(() => {
@@ -203,6 +233,7 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
   }, [identity]);
 
   useEffect(() => () => {
+    cancelAnimationFrame(openingFrameRef.current);
     for (const pending of pendingSearchRef.current.values()) pending([]);
     pendingSearchRef.current.clear();
     post({ command: "dispose" });
@@ -224,14 +255,20 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
     onLoad={() => {
       readyRef.current = false;
       setReady(false);
-      const bytes = exactArrayBuffer(publicationBytes);
-      post({
-        command: "open",
-        bytes,
-        appearance,
-        restoreLocation,
-        spine: publication.spine,
-      }, [bytes]);
+      cancelAnimationFrame(openingFrameRef.current);
+      // Commit the host iframe's geometry before Foliate paginates its first document.
+      openingFrameRef.current = requestAnimationFrame(() => {
+        openingFrameRef.current = requestAnimationFrame(() => {
+          const bytes = exactArrayBuffer(publicationBytes);
+          post({
+            command: "open",
+            bytes,
+            appearance,
+            restoreLocation,
+            spine: publication.spine,
+          }, [bytes]);
+        });
+      });
     }}
   />;
 });

@@ -74,6 +74,7 @@ const BookSummaryFields = {
   author: z.string().nullable(),
   availabilityStatus: z.enum(["available", "unavailable"]),
   progress: z.number().min(0).max(1),
+  finished: z.boolean().optional(),
   addedAt: z.string().min(1),
   lastReadAt: z.string().min(1).nullable(),
   updatedAt: z.string().min(1),
@@ -105,6 +106,7 @@ export const TextQuoteSchema = z.object({
 
 export const TxtReadingLocationSchema = z.object({
   locatorVersion: z.literal(1),
+  endReached: z.literal(true).optional(),
   sourceRevision: z.string().min(1),
   format: z.literal("txt"),
   primary: z.object({
@@ -131,6 +133,7 @@ const PublicationHrefSchema = z.string().min(1).max(2048).refine((value) => {
 
 export const EpubReadingLocationSchema = z.object({
   locatorVersion: z.literal(1),
+  endReached: z.literal(true).optional(),
   sourceRevision: z.string().min(1),
   format: z.literal("epub"),
   primary: z.object({
@@ -215,6 +218,7 @@ export const TxtBookDetailsSchema = z.object({
   sourceRevision: z.string().min(1),
   chapters: z.array(ChapterSummarySchema),
   savedLocation: TxtReadingLocationSchema.nullable(),
+  approximateResume: z.boolean().optional(),
   sessionId: z.string().min(1),
 }).strict();
 export type TxtBookDetails = z.infer<typeof TxtBookDetailsSchema>;
@@ -365,9 +369,22 @@ export const DefaultReaderShortcutProfile: ReaderShortcutProfileV1 = {
 };
 
 export const ReadingAppearanceSchema = z.object({
-  theme: z.enum(["paper", "night"]),
-  fontFamily: z.enum(["serif", "sans"]),
-  fontSize: z.number().min(14).max(36),
+  theme: z.enum(["paper", "night", "library"]),
+  fontFamily: z.enum(["serif", "sans", "song", "hei", "kai", "original"]),
+  fontSize: z.number().min(12).max(48),
+  fontWeight: z.number().int().min(300).max(700).optional(),
+  textAlign: z.enum(["start", "justify"]).optional(),
+  wordSpacing: z.number().min(0).max(0.5).optional(),
+  systemFont: z.string().min(1).max(200).optional(),
+  customFontId: z.string().uuid().optional(),
+  cjkFont: z.string().min(1).max(200).optional(),
+  cjkCustomFontId: z.string().uuid().optional(),
+  epubStyle: z.enum(["custom", "publisher"]).optional(),
+  overridePublisherFonts: z.boolean().optional(),
+  overridePublisherColors: z.boolean().optional(),
+  overridePublisherSpacing: z.boolean().optional(),
+  readingSpeed: z.number().int().min(100).max(2000).optional(),
+  showReadingStatus: z.boolean().optional(),
   lineHeight: z.number().min(1.4).max(2.4),
   measure: z.number().min(520).max(920),
   brightness: z.number().min(30).max(100).default(100),
@@ -448,7 +465,8 @@ export const LibraryImportBatchResultSchema = z.discriminatedUnion("status", [
 export type LibraryImportBatchResult = z.infer<typeof LibraryImportBatchResultSchema>;
 
 export const OpaqueBookIdSchema = z.string().min(1).max(128)
-  .refine((value) => !/[\\/:]/.test(value), "Expected an opaque book id");
+  .regex(/^[A-Za-z0-9_-]+$/)
+  .refine(value => !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(value), "Expected an opaque book id");
 
 export const RetainedReaderRequestSchema = z.object({
   bookId: OpaqueBookIdSchema,
@@ -1004,10 +1022,26 @@ export const FulltextSearchRequestSchema = z.object({
   offset: z.number().int().min(0).default(0),
 }).strict();
 
+export const LibraryBackupPreferencesSchema = z.record(z.string().regex(/^aetherbound\.[\w.-]{1,150}$/), z.string().max(200_000))
+  .refine(value => Object.keys(value).length <= 20_000 && JSON.stringify(value).length <= 6_000_000);
+
 export type ReaderApi = {
+  extras?: import("./reader-extras.js").ReaderExtrasApi;
   records?: ReadingRecordsApi;
-  app: { getInfo(): Promise<AppInfo>; openExternalUrl?(url: string): Promise<void> };
+  app: {
+    getInfo(): Promise<AppInfo>;
+    setWindowTitleBar?(appearance: import("./window-title-bar.js").WindowTitleBarAppearance): Promise<void>;
+    onExternalOpen?(listener: (event: import("./external-open.js").ExternalOpenEvent) => void): () => void;
+    openExternalUrl?(url: string): Promise<void>;
+    exportLibraryBackup?(preferences: Record<string, string>): Promise<boolean>;
+    restoreLibraryBackup?(preferences: Record<string, string>): Promise<boolean>;
+    readRestoredPreferences?(): Promise<Record<string, string> | null>;
+    clearRestoredPreferences?(): Promise<void>;
+  };
   library: {
+    chooseTxtForEncoding?(): Promise<string | null>;
+    previewTxtEncoding?(encoding: import("./txt-encodings.js").TxtEncoding): Promise<string>;
+    importTxtWithEncoding?(encoding: import("./txt-encodings.js").TxtEncoding): Promise<BookSummary>;
     list(): Promise<BookSummary[]>;
     importTxt(): Promise<LibraryImportBatchResult>;
     importEpub(): Promise<LibraryImportBatchResult>;
@@ -1018,8 +1052,7 @@ export type ReaderApi = {
     updateBook?(input: LibraryUpdateBookRequest): Promise<BookSummary>;
     setReadingState?(input: LibrarySetReadingStateRequest): Promise<BookSummary>;
     revealInFolder?(bookId: string): Promise<boolean>;
-    importPaths?(paths: string[]): Promise<LibraryImportBatchResult>;
-    getFilePath?(file: File): string | null;
+    importDroppedFiles?(files: File[]): Promise<LibraryImportBatchResult>;
     retryPreparation(bookId: string): Promise<void>;
     onPreparationChanged(
       listener: (event: PublicPreparationEvent) => void,
@@ -1044,6 +1077,7 @@ export type ReaderApi = {
     ): () => void;
   };
   reader: {
+    onPrepareToClose?(listener: () => Promise<void>): () => void;
     open(bookId: string): Promise<BookDetails>;
     getEpubBinary(
       bookId: string,

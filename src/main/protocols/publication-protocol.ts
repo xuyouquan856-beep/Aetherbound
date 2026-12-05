@@ -26,7 +26,8 @@ export function parsePublicationRequest(input: string) {
     throw new Error("Invalid publication resource URL");
   }
   const parts = url.pathname.split("/").filter(Boolean);
-  const resource = parts[2] ? RESOURCE_BY_FILE_NAME[parts[2]] : undefined;
+  const fileName = parts[2];
+  const resource = fileName && Object.hasOwn(RESOURCE_BY_FILE_NAME, fileName) ? RESOURCE_BY_FILE_NAME[fileName] : undefined;
   if (parts.length !== 3 || !resource || !parts.slice(0, 2).every((part) => /^[A-Za-z0-9-]{1,128}$/.test(part))) {
     throw new Error("Invalid publication resource identity");
   }

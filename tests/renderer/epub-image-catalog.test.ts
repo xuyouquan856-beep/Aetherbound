@@ -17,6 +17,7 @@ async function sampleEpub() {
   zip.file("EPUB/Images/cover.png", new Uint8Array([137, 80, 78, 71]));
   zip.file("EPUB/Images/scene 1.jpg", new Uint8Array([255, 216, 255]));
   zip.file("EPUB/Images/decor.svg", "<svg/>");
+  zip.file("EPUB/Text/chapter.xhtml", '<html><body><p id="场景"><img src="../Images/scene%201.jpg"/></p><img src="https://example.com/cover.png"/><p id="other"><img src="../Images/scene%201.jpg"/></p></body></html>');
   return zip.generateAsync({ type: "uint8array" });
 }
 
@@ -37,5 +38,18 @@ describe("EPUB image catalog", () => {
     zip.file("local.png", new Uint8Array([137, 80, 78, 71]));
     const catalog = await openEpubImageCatalog(await zip.generateAsync({ type: "uint8array" }));
     expect(catalog.images.map((image) => image.href)).toEqual(["local.png"]);
+  });
+
+  it("links each illustrated image to its local references in the spine", async () => {
+    const catalog = await openEpubImageCatalog(await sampleEpub());
+    const controller = new AbortController();
+    expect([...(await catalog.indexImageLocations(controller.signal))]).toEqual([
+      ["EPUB/Images/scene 1.jpg", [
+        { href: "EPUB/Text/chapter.xhtml#%E5%9C%BA%E6%99%AF", chapter: "chapter.xhtml" },
+        { href: "EPUB/Text/chapter.xhtml#other", chapter: "chapter.xhtml" },
+      ]],
+    ]);
+    controller.abort();
+    expect((await catalog.indexImageLocations(controller.signal)).size).toBe(0);
   });
 });

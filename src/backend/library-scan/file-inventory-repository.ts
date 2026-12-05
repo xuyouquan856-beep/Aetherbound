@@ -139,18 +139,16 @@ export class FileInventoryRepository {
    * Returns one bounded page of rows still needing metadata.
    *
    * Note this deliberately keeps serving rows whose extraction previously failed
-   * (`metadata_json IS NULL`) so a later scan can retry them. A caller paging through
-   * this in a loop must therefore exclude ids it has already attempted, or those rows
-   * are handed back forever and the loop never drains.
+   * (`metadata_json IS NULL`) so a later scan can retry them. A scan walks forward
+   * by path so it attempts each row once even when extraction fails.
    */
-  listMetadataWork(rootId: string, limit = 500, excludeIds: readonly string[] = []): FileInventoryRecord[] {
+  listMetadataWork(rootId: string, limit = 500, afterPath?: string): FileInventoryRecord[] {
     const safeLimit = Math.max(1, Math.min(limit, 1000));
-    const clause = excludeIds.length > 0
-      ? ` AND id NOT IN (${excludeIds.map(() => "?").join(",")})`
-      : "";
+    const clause = afterPath === undefined ? "" : " AND relative_path > ?";
+    const parameters = afterPath === undefined ? [rootId, safeLimit] : [rootId, afterPath, safeLimit];
     const rows = this.db.prepare(
       `SELECT * FROM file_inventory WHERE root_id = ? AND inventory_status IN ('discovered', 'cached') AND (metadata_state = 'pending' OR metadata_json IS NULL)${clause} ORDER BY relative_path ASC, id ASC LIMIT ?`
-    ).all(rootId, ...excludeIds, safeLimit) as InventoryRow[];
+    ).all(...parameters) as InventoryRow[];
     return rows.map((r) => this.mapRecord(r));
   }
 
@@ -162,23 +160,27 @@ export class FileInventoryRepository {
     return row.count;
   }
 
-  saveFingerprint(id: string, version: number, fingerprint: string, now: string): void {
-    this.db.prepare(
-      "UPDATE file_inventory SET quick_fingerprint_version = ?, quick_fingerprint = ?, updated_at = ? WHERE id = ?"
-    ).run(version, fingerprint, now, id);
-  }
-
-  saveMetadata(id: string, metadata: InventoryMetadata, now: string): void {
+  saveScanMetadata(
+    item: FileInventoryRecord,
+    jobId: string,
+    fingerprint: { version: number; fingerprint: string },
+    metadata: InventoryMetadata,
+    now: string,
+  ): boolean {
     const parsed = InventoryMetadataSchema.parse(metadata);
-    this.db.prepare(
-      "UPDATE file_inventory SET metadata_json = ?, metadata_state = 'ready', metadata_error_code = NULL, updated_at = ? WHERE id = ?"
-    ).run(JSON.stringify(parsed), now, id);
+    return this.db.prepare(
+      `UPDATE file_inventory SET metadata_json = ?, metadata_state = 'ready', metadata_error_code = NULL,
+        quick_fingerprint_version = ?, quick_fingerprint = ?, updated_at = ?
+        WHERE id = ? AND last_seen_job_id = ? AND file_size = ? AND modified_at = ?`,
+    ).run(JSON.stringify(parsed), fingerprint.version, fingerprint.fingerprint, now,
+      item.id, jobId, item.fileSize, item.modifiedAt).changes === 1;
   }
 
-  markMetadataError(id: string, code: string, now: string): void {
-    this.db.prepare(
-      "UPDATE file_inventory SET metadata_state = 'error', metadata_error_code = ?, updated_at = ? WHERE id = ?"
-    ).run(code, now, id);
+  markScanMetadataError(item: FileInventoryRecord, jobId: string, code: string, now: string): boolean {
+    return this.db.prepare(
+      `UPDATE file_inventory SET metadata_state = 'error', metadata_error_code = ?, updated_at = ?
+        WHERE id = ? AND last_seen_job_id = ? AND file_size = ? AND modified_at = ?`,
+    ).run(code, now, item.id, jobId, item.fileSize, item.modifiedAt).changes === 1;
   }
 
   listResolutionCandidates(rootId: string, limit = 500): FileInventoryRecord[] {
@@ -214,6 +216,14 @@ export class FileInventoryRepository {
     return rows.map((r) => this.mapRecord(r));
   }
 
+  *presentFiles(rootId: string): Iterable<{ id: string; relativePath: string }> {
+    yield* this.db.prepare(
+      `SELECT id, relative_path AS relativePath FROM file_inventory
+       WHERE root_id = ? AND inventory_status IN ('cached', 'discovered')
+       ORDER BY relative_path ASC, id ASC`,
+    ).iterate(rootId) as Iterable<{ id: string; relativePath: string }>;
+  }
+
   countPresent(rootId: string): number {
     const row = this.db.prepare(
       "SELECT COUNT(*) AS count FROM file_inventory WHERE root_id = ? AND inventory_status IN ('cached', 'discovered')",
@@ -231,8 +241,9 @@ export class FileInventoryRepository {
   getManyByIds(ids: readonly string[]): FileInventoryRecord[] {
     if (ids.length === 0) return [];
     const rows: FileInventoryRecord[] = [];
+    const find = this.db.prepare("SELECT * FROM file_inventory WHERE id = ?");
     for (const id of ids) {
-      const row = this.db.prepare("SELECT * FROM file_inventory WHERE id = ?").get(id) as InventoryRow | undefined;
+      const row = find.get(id) as InventoryRow | undefined;
       if (row) rows.push(this.mapRecord(row));
     }
     return rows;

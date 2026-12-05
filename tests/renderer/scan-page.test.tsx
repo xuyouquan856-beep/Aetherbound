@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ScanPage } from "../../src/renderer/src/features/scan/ScanPage.js";
 import { emptyOverview } from "./scan-api-stub.js";
 import type {
@@ -507,6 +507,41 @@ describe("ScanPage", () => {
     ));
   });
 
+  it("keeps the latest filter results when an older request resolves late", async () => {
+    type Files = Awaited<ReturnType<ScanApi["files"]>>;
+    const result = (name: string): Files => ({
+      rootName: "我的书库", files: [incomingFile(name, name)], total: 1, present: 1, inLibrary: 0, missing: 0,
+    });
+    let resolveOlder!: (files: Files) => void;
+    const deferred = new Promise<Files>(resolve => { resolveOlder = resolve; });
+    const files = vi.fn<ScanApi["files"]>()
+      .mockResolvedValueOnce(result("原始结果"))
+      .mockReturnValueOnce(deferred)
+      .mockResolvedValueOnce(result("最新结果"));
+    renderPage(makeApi({ files }).api);
+    await screen.findByText("原始结果.txt");
+    fireEvent.click(screen.getByRole("button", { name: "显示已在书库的文件" }));
+    expect(screen.getByRole("checkbox", { name: "选择 原始结果.txt" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "只看未入库" }));
+    await screen.findByText("最新结果.txt");
+    await act(async () => { resolveOlder(result("过时结果")); await deferred; });
+    expect(screen.getByText("最新结果.txt")).toBeInTheDocument();
+    expect(screen.queryByText("过时结果.txt")).not.toBeInTheDocument();
+  });
+
+  it("clears the old root and its operations when switching folders succeeds but refreshing fails", async () => {
+    const { api } = makeApi();
+    renderPage(api);
+    await screen.findByRole("checkbox", { name: "本页全选" });
+    vi.mocked(api.chooseFolder).mockResolvedValueOnce({ status: "selected", displayName: "新目录", alreadyAuthorized: false });
+    vi.mocked(api.overview).mockRejectedValueOnce(new Error("New root refresh failed"));
+    fireEvent.click(screen.getByRole("button", { name: "更换文件夹" }));
+    await screen.findByText("New root refresh failed");
+    expect(screen.queryByRole("checkbox", { name: "本页全选" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /导入全部/ })).toBeNull();
+    expect(api.importFiles).not.toHaveBeenCalled();
+  });
+
   it("selects a whole page at once instead of one row at a time", async () => {
     const { api } = makeApi();
     renderPage(api);
@@ -514,6 +549,26 @@ describe("ScanPage", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: "本页全选" }));
     expect(await screen.findByRole("button", { name: /导入所选（2）/u })).toBeInTheDocument();
     expect(screen.getByText(/已选 2/u)).toBeInTheDocument();
+  });
+
+  it("disables previous-page rows until the new page and its selection arrive", async () => {
+    type Files = Awaited<ReturnType<ScanApi["files"]>>;
+    const result = (name: string): Files => ({
+      rootName: "我的书库", files: [incomingFile(name, name)], total: 205, present: 205, inLibrary: 0, missing: 0,
+    });
+    let resolveSecond!: (files: Files) => void;
+    const second = new Promise<Files>(resolve => { resolveSecond = resolve; });
+    const files = vi.fn<ScanApi["files"]>()
+      .mockResolvedValueOnce(result("第一页结果"))
+      .mockReturnValueOnce(second);
+    renderPage(makeApi({ files }).api);
+    const old = await screen.findByRole("checkbox", { name: "选择 第一页结果.txt" });
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(old).toBeDisabled();
+    expect(screen.getByRole("button", { name: "导入所选（0）" })).toBeDisabled();
+    await act(async () => { resolveSecond(result("第二页结果")); await second; });
+    expect(await screen.findByRole("checkbox", { name: "选择 第二页结果.txt" })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "选择 第一页结果.txt" })).toBeNull();
   });
 
   it("cannot select a file the library already has", async () => {

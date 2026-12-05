@@ -10,8 +10,16 @@ export class ProgressRepository {
   }
 
   save(bookId: string, location: ReadingLocationV1, updatedAt: string) {
-    this.db.prepare(`INSERT INTO reading_progress(book_id,locator_version,locator_json,source_revision,updated_at)
-      VALUES (?,?,?,?,?) ON CONFLICT(book_id) DO UPDATE SET locator_version=excluded.locator_version,locator_json=excluded.locator_json,source_revision=excluded.source_revision,updated_at=excluded.updated_at`)
-      .run(bookId, location.locatorVersion, JSON.stringify(location), location.sourceRevision, updatedAt);
+    const write = this.db.prepare(`INSERT INTO reading_progress(book_id,locator_version,locator_json,source_revision,updated_at)
+      VALUES (?,?,?,?,?) ON CONFLICT(book_id) DO UPDATE SET locator_version=excluded.locator_version,locator_json=excluded.locator_json,source_revision=excluded.source_revision,updated_at=excluded.updated_at`);
+    const savePosition = () => write.run(bookId, location.locatorVersion, JSON.stringify(location), location.sourceRevision, updatedAt);
+    if (!location.endReached) {
+      savePosition();
+      return;
+    }
+    this.db.transaction(() => {
+      savePosition();
+      this.db.prepare("INSERT OR IGNORE INTO completed_books(book_id) VALUES (?)").run(bookId);
+    })();
   }
 }

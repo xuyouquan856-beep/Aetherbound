@@ -1,5 +1,6 @@
 import { FolderPlus, X } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { LibraryDialog } from "../shell/LibraryDialog.js";
 
 type Props = {
   mode: "create" | "rename";
@@ -16,20 +17,10 @@ export function CollectionEditorDialog({
   onSave,
   onCancel,
 }: Props) {
-  const inputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const disabled = busy || saving;
-
-  useEffect(() => inputRef.current?.focus(), []);
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !disabled) onCancel();
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [disabled, onCancel]);
 
   async function submit() {
     const nextName = name.trim();
@@ -46,12 +37,11 @@ export function CollectionEditorDialog({
   }
 
   return (
-    <div className="modal-backdrop" role="presentation">
-      <section
+      <LibraryDialog
         className="collection-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="collection-editor-title"
+        labelledBy="collection-editor-title"
+        onDismiss={onCancel}
+        dismissible={!disabled}
       >
         <header>
           <FolderPlus size={22} weight="duotone" aria-hidden="true" />
@@ -62,13 +52,13 @@ export function CollectionEditorDialog({
         </header>
         <label htmlFor="collection-editor-name">珍藏名称</label>
         <input
-          ref={inputRef}
+          data-dialog-focus
           id="collection-editor-name"
           value={name}
           maxLength={80}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") void submit();
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) void submit();
           }}
           disabled={disabled}
         />
@@ -79,7 +69,6 @@ export function CollectionEditorDialog({
             {saving ? "正在保存" : mode === "create" ? "创建珍藏" : "保存名称"}
           </button>
         </footer>
-      </section>
-    </div>
+      </LibraryDialog>
   );
 }

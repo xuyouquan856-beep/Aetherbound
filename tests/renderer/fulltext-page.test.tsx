@@ -11,6 +11,13 @@ type S = (q: string) => Promise<FulltextSearchResult[]>;
 const stub = (): S => vi.fn() as any;
 
 describe("FulltextSearchPage", () => {
+  it("highlights literal punctuation without interpreting it as a regular expression", async () => {
+    const query = "[星海](a+b)?";
+    const { container } = render(<FulltextSearchPage onSearch={async () => [{ bookId: "b", title: "Literal", matchSnippet: `前文 ${query} 后文`, unitIndex: 0 }]} onOpenBook={vi.fn()} />);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: query } });
+    fireEvent.click(screen.getByRole("button", { name: /^搜索$/ }));
+    await waitFor(() => expect(container.querySelector("mark")).toHaveTextContent(query));
+  });
   it("loads the next page of matches and appends it to the first page", async () => {
     const firstPage = Array.from({ length: 20 }, (_, index) => ({
       bookId: `book-${index}`, title: `Book ${index}`, matchSnippet: "match", unitIndex: index,

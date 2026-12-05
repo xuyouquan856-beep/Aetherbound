@@ -7,6 +7,9 @@ directories:
 files:
   - out/**/*
   - package.json
+extraResources:
+  - from: node_modules/cmdk/LICENSE.md
+    to: licenses/cmdk.txt
 asar: true
 asarUnpack:
   - node_modules/better-sqlite3/**/*
@@ -23,10 +26,12 @@ win:
       arch:
         - x64
 nsis:
+  include: build/windows-open-with.nsh
   artifactName: ${productName}-Setup-${version}-${arch}.${ext}
   oneClick: false
   perMachine: false
-  allowToChangeInstallationDirectory: true
+  # The custom include adds the native directory page with legacy shortcut detection.
+  allowToChangeInstallationDirectory: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
   deleteAppDataOnUninstall: false

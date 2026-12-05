@@ -12,6 +12,6 @@ describe("conservative TXT chapter detection", () => {
       "# \u7b2c2\u8bdd \u7ee7\u7eed",
       "\u6b63\u6587",
     ].join("\n");
-    expect(parseTxtDocument(text, "rev1").chapters.map((item) => item.title)).toEqual(["\u7b2c1\u8bdd \u5f00\u59cb", "\u7b2c2\u8bdd \u7ee7\u7eed"]);
+    expect(parseTxtDocument(text, "rev1").chapters.map((item) => item.title)).toEqual(["卷首", "\u7b2c1\u8bdd \u5f00\u59cb", "\u7b2c2\u8bdd \u7ee7\u7eed"]);
   });
 });

@@ -14,6 +14,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LibraryDialog } from "../shell/LibraryDialog.js";
 import type {
   LibraryScanPhase,
   LibraryScanSnapshot,
@@ -62,6 +63,7 @@ const STATE_LABELS: Record<LibraryScanSnapshot["state"], string> = {
 };
 
 const FILE_PAGE_SIZE = 100;
+const FIRST_FILE_QUERY = { page: 0, onlyUnimported: true };
 
 function isActive(snapshot: LibraryScanSnapshot | null): boolean {
   return snapshot?.state === "running" || snapshot?.state === "queued";
@@ -122,8 +124,13 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
   const [findings, setFindings] = useState<ScanFindingDetail[]>([]);
   const [files, setFiles] = useState<ScanFindingCandidate[]>([]);
   const [filesTotal, setFilesTotal] = useState(0);
-  const [onlyUnimported, setOnlyUnimported] = useState(true);
-  const [filePage, setFilePage] = useState(0);
+  const [{ onlyUnimported, page: filePage }, setFileQuery] = useState(FIRST_FILE_QUERY);
+  const fileQuery = useRef(FIRST_FILE_QUERY);
+  const shownFileQuery = useRef(FIRST_FILE_QUERY);
+  const [filesPending, setFilesPending] = useState(false);
+  const [requestedOnlyUnimported, setRequestedOnlyUnimported] = useState(FIRST_FILE_QUERY.onlyUnimported);
+  const fileRequestPending = useRef(false);
+  const refreshGeneration = useRef(0);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [importing, setImporting] = useState<ScanImportProgress | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -148,15 +155,27 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
 
   const rootName = overview?.rootName ?? null;
 
-  const refresh = useCallback(async (options: { page?: number; keepSelection?: boolean } = {}) => {
-    const page = options.page ?? filePage;
+  const refresh = useCallback(async (options: { page?: number; onlyUnimported?: boolean; keepSelection?: boolean } = {}) => {
+    const generation = ++refreshGeneration.current;
+    const query = {
+      page: options.page ?? fileQuery.current.page,
+      onlyUnimported: options.onlyUnimported ?? fileQuery.current.onlyUnimported,
+    };
+    fileQuery.current = query;
+    setRequestedOnlyUnimported(query.onlyUnimported);
+    fileRequestPending.current = true;
+    setFilesPending(true);
+    if (!options.keepSelection) setSelected(new Set());
     try {
       const [nextOverview, incoming, duplicateList, seriesList] = await Promise.all([
         api.overview(),
-        api.files({ limit: FILE_PAGE_SIZE, offset: page * FILE_PAGE_SIZE, onlyUnimported }),
+        api.files({ limit: FILE_PAGE_SIZE, offset: query.page * FILE_PAGE_SIZE, onlyUnimported: query.onlyUnimported }),
         api.findings({ limit: 50, offset: 0, includeResolved: false, kind: "exact_duplicate" }),
         api.findings({ limit: 50, offset: 0, includeResolved: false, kind: "series_volume" }),
       ]);
+      if (generation !== refreshGeneration.current) return;
+      shownFileQuery.current = query;
+      setFileQuery(query);
       setOverview(nextOverview);
       setFiles(incoming.files);
       setFilesTotal(incoming.total);
@@ -165,21 +184,38 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
       setHasRoot(true);
       setScanned(nextOverview.scannedAt !== null);
       setError(null);
-      if (!options.keepSelection) setSelected(new Set());
     } catch (cause) {
+      if (generation !== refreshGeneration.current) return;
+      setHasRoot(false);
+      setScanned(false);
+      setOverview(null);
+      setFiles([]);
+      setFilesTotal(0);
+      setDuplicates([]);
+      setSeries([]);
+      setSelected(new Set());
+      fileQuery.current = shownFileQuery.current;
+      setRequestedOnlyUnimported(shownFileQuery.current.onlyUnimported);
       const message = cause instanceof Error ? cause.message : String(cause);
       if (/MANAGED_FOLDER_REQUIRED|未授权|No scan root/u.test(message)) {
         setHasRoot(false);
+        setScanned(false);
         setOverview(null);
         setFiles([]);
+        setFilesTotal(0);
         setDuplicates([]);
         setSeries([]);
         setError(null);
         return;
       }
       setError(message);
+    } finally {
+      if (generation === refreshGeneration.current) {
+        fileRequestPending.current = false;
+        setFilesPending(false);
+      }
     }
-  }, [api, filePage, onlyUnimported]);
+  }, [api]);
 
   useEffect(() => {
     void api.active().then((active) => { if (active) setSnapshot(active); }).catch(() => undefined);
@@ -200,7 +236,6 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
     if (terminalRef.current === key) return;
     terminalRef.current = key;
     void refresh({ page: 0 });
-    setFilePage(0);
   }), [api, refresh]);
 
   useEffect(() => api.onImportProgress((next) => {
@@ -208,23 +243,26 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
     if (next.phase === "completed" || next.phase === "cancelled" || next.phase === "failed") {
       setNotice(next.summary);
       void refresh({ page: 0 }).then(() => onLibraryChanged());
-      setFilePage(0);
     }
   }), [api, refresh, onLibraryChanged]);
 
   useEffect(() => {
     void refresh({ page: 0 });
-    // Runs once per api instance: everything after this is driven by the progress
-    // streams or by an explicit user action.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api]);
+    return () => { refreshGeneration.current++; };
+  }, [refresh]);
 
   async function chooseFolder() {
     setBusy(true);
     setError(null);
     try {
       const selection = await api.chooseFolder();
-      if (selection.status === "selected") await refresh({ page: 0 });
+      if (selection.status === "selected") {
+        setSnapshot(null);
+        setFiling(null);
+        setConfirming(null);
+        setNotice(null);
+        await refresh({ page: 0 });
+      }
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -296,6 +334,7 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
   }
 
   async function runImport(request: { scope: "all-unimported" } | { scope: "selected"; inventoryIds: string[] }) {
+    if (!hasRoot || fileRequestPending.current) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -328,31 +367,13 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
   }
 
   function toggleSelected(inventoryId: string) {
+    if (fileRequestPending.current) return;
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(inventoryId)) next.delete(inventoryId);
       else next.add(inventoryId);
       return next;
     });
-  }
-
-  async function setFilter(nextOnlyUnimported: boolean) {
-    setOnlyUnimported(nextOnlyUnimported);
-    setFilePage(0);
-    setSelected(new Set());
-    // The dependency has not re-rendered yet, so the page is fetched explicitly rather
-    // than through the memoised refresh.
-    try {
-      const list = await api.files({
-        limit: FILE_PAGE_SIZE,
-        offset: 0,
-        onlyUnimported: nextOnlyUnimported,
-      });
-      setFiles(list.files);
-      setFilesTotal(list.total);
-    } catch (cause) {
-      setError(message(cause));
-    }
   }
 
   const unimportedOnPage = useMemo(
@@ -463,7 +484,7 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
       {!hasRoot && (
         <section className="scan-empty">
           <MagnifyingGlass size={28} />
-          <h2>先选择一个文件夹</h2>
+          <h2>{error ? "目录信息加载失败" : "先选择一个文件夹"}</h2>
           <p>
             扫描只读取文件夹、列出发现的问题，不会移动或删除任何文件。
             每一项处理都需要你确认。
@@ -472,6 +493,8 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
             <FolderOpen size={16} />
             选择文件夹
           </button>
+          {error && <button className="button" type="button" disabled={filesPending || busy}
+            onClick={() => void refresh({ page: 0 })}>重新加载目录</button>}
         </section>
       )}
 
@@ -622,13 +645,13 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
           </nav>
 
           {tab === "incoming" && (
-            <section className="scan-panel" aria-label="待导入的书">
+            <section className="scan-panel" aria-label="待导入的书" aria-busy={filesPending}>
               <div className="scan-panel__toolbar">
                 <label className="scan-check">
                   <input
                     type="checkbox"
                     checked={allPageSelected}
-                    disabled={busy || importRunning || unimportedOnPage.length === 0}
+                    disabled={filesPending || busy || importRunning || unimportedOnPage.length === 0}
                     onChange={(event) => setSelected((current) => {
                       const next = new Set(current);
                       for (const file of unimportedOnPage) {
@@ -648,15 +671,15 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
                   className="button button--subtle"
                   type="button"
                   disabled={busy}
-                  onClick={() => void setFilter(!onlyUnimported)}
+                  onClick={() => void refresh({ page: 0, onlyUnimported: !fileQuery.current.onlyUnimported })}
                 >
-                  {onlyUnimported ? "显示已在书库的文件" : "只看未入库"}
+                  {requestedOnlyUnimported ? "显示已在书库的文件" : "只看未入库"}
                 </button>
                 <div className="scan-panel__spacer" />
                 <button
                   className="button button--small"
                   type="button"
-                  disabled={busy || importRunning || selected.size === 0}
+                  disabled={filesPending || busy || importRunning || selected.size === 0}
                   onClick={() => openFiling([...selected])}
                 >
                   <Stack size={14} />
@@ -665,7 +688,7 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
                 <button
                   className={`button button--small ${selected.size > 0 ? "button--primary" : ""}`}
                   type="button"
-                  disabled={busy || importRunning || selected.size === 0}
+                  disabled={filesPending || busy || importRunning || selected.size === 0}
                   onClick={() => void runImport({ scope: "selected", inventoryIds: [...selected] })}
                 >
                   导入所选（{selected.size}）
@@ -684,7 +707,7 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
                         type="checkbox"
                         aria-label={`选择 ${fileName(file.relativePath)}`}
                         checked={selected.has(file.inventoryId)}
-                        disabled={busy || importRunning || file.bookId !== null}
+                        disabled={filesPending || busy || importRunning || file.bookId !== null}
                         onChange={() => toggleSelected(file.inventoryId)}
                       />
                       <div className="scan-row__main">
@@ -705,16 +728,16 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
 
               {filesTotal > FILE_PAGE_SIZE && (
                 <div className="scan-pager">
-                  <button className="button button--small" type="button" disabled={busy || filePage === 0}
-                    onClick={() => { setFilePage(filePage - 1); void refresh({ page: filePage - 1 }); }}>
+                  <button className="button button--small" type="button" disabled={filesPending || busy || filePage === 0}
+                    onClick={() => void refresh({ page: filePage - 1 })}>
                     上一页
                   </button>
                   <span className="scan-pager__label">
                     第 {filePage + 1} / {Math.max(1, Math.ceil(filesTotal / FILE_PAGE_SIZE))} 页
                   </span>
                   <button className="button button--small" type="button"
-                    disabled={busy || (filePage + 1) * FILE_PAGE_SIZE >= filesTotal}
-                    onClick={() => { setFilePage(filePage + 1); void refresh({ page: filePage + 1 }); }}>
+                    disabled={filesPending || busy || (filePage + 1) * FILE_PAGE_SIZE >= filesTotal}
+                    onClick={() => void refresh({ page: filePage + 1 })}>
                     下一页
                   </button>
                 </div>
@@ -872,16 +895,15 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
       )}
 
       {filing && (
-        <div className="modal-backdrop" role="presentation" onClick={() => { if (!busy) setFiling(null); }}>
-          <div
+          <LibraryDialog
             className="scan-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label="导入并归入珍藏"
-            onClick={(event) => event.stopPropagation()}
+            labelledBy="scan-filing-title"
+            onDismiss={() => setFiling(null)}
+            dismissible={!busy}
+            dismissOnBackdrop
           >
             <header className="scan-dialog__header">
-              <h2>导入并归入珍藏</h2>
+              <h2 id="scan-filing-title">导入并归入珍藏</h2>
               <button className="button button--subtle" type="button" aria-label="关闭" disabled={busy} onClick={() => setFiling(null)}>
                 <X size={16} />
               </button>
@@ -929,8 +951,7 @@ export function ScanPage({ api, collections, onLibraryChanged, onCreateCollectio
                 导入并归入
               </button>
             </footer>
-          </div>
-        </div>
+          </LibraryDialog>
       )}
     </main>
   );

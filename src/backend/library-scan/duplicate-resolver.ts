@@ -20,6 +20,7 @@ export type ExactDuplicateGroup = {
 export type FindDuplicatesInput = {
   candidates: DuplicateCandidate[];
   computeFullHash: (absolutePath: string) => Promise<string>;
+  signal?: AbortSignal;
 };
 
 type CandidateKey = string;
@@ -52,7 +53,7 @@ function byStableOrder(a: DuplicateCandidate, b: DuplicateCandidate): number {
 
 export class DuplicateResolver {
   async findExactDuplicates(input: FindDuplicatesInput): Promise<ExactDuplicateGroup[]> {
-    const { candidates, computeFullHash } = input;
+    const { candidates, computeFullHash, signal } = input;
 
     const groups = new Map<CandidateKey, DuplicateCandidate[]>();
     for (const c of candidates) {
@@ -69,6 +70,7 @@ export class DuplicateResolver {
 
       const hashMap = new Map<string, string[]>();
       for (const c of group) {
+        signal?.throwIfAborted();
         try {
           const hash = await computeFullHash(c.absolutePath);
           const ids = hashMap.get(hash) || [];
