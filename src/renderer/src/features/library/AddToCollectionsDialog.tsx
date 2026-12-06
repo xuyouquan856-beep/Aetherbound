@@ -14,9 +14,11 @@ type Props = {
   onGetMemberships(bookIds: string[]): Promise<CollectionMembership[]>;
   onCreateCollection(name: string): Promise<CollectionDetails>;
   onAddBooks(collectionId: string, bookIds: string[]): Promise<CollectionDetails>;
+  onRemoveBooks?(collectionId: string, bookIds: string[]): Promise<CollectionDetails>;
   onCancel(): void;
   onDone(): void;
 };
+const collectionBatchSize = 1000;
 
 export function AddToCollectionsDialog({
   bookIds,
@@ -25,6 +27,7 @@ export function AddToCollectionsDialog({
   onGetMemberships,
   onCreateCollection,
   onAddBooks,
+  onRemoveBooks,
   onCancel,
   onDone,
 }: Props) {
@@ -37,9 +40,18 @@ export function AddToCollectionsDialog({
 
   useEffect(() => {
     let current = true;
-    onGetMemberships(bookIds)
-      .then((value) => current && setMemberships(value))
-      .catch(() => current && setError("无法读取现有珍藏关系，请稍后重试。"));
+    void (async () => {
+      const grouped = new Map<string, string[]>();
+      for (let offset = 0; offset < bookIds.length && current; offset += collectionBatchSize) {
+        const batch = await onGetMemberships(bookIds.slice(offset, offset + collectionBatchSize));
+        for (const { collectionId, bookIds } of batch) {
+          const members = grouped.get(collectionId) ?? [];
+          members.push(...bookIds);
+          grouped.set(collectionId, members);
+        }
+      }
+      if (current) setMemberships([...grouped].map(([collectionId, bookIds]) => ({ collectionId, bookIds })));
+    })().catch(() => { if (current) setError("无法读取现有珍藏关系，请稍后重试。"); });
     return () => {
       current = false;
     };
@@ -70,12 +82,15 @@ export function AddToCollectionsDialog({
     try {
       for (const collection of collections) {
         if (!chosen.has(collection.id)) continue;
-        const missing = missingBookIds(collection.id);
-        if (missing.length > 0) await onAddBooks(collection.id, missing);
+        const ids = onRemoveBooks ? membershipByCollection.get(collection.id) ?? [] : missingBookIds(collection.id);
+        const update = onRemoveBooks ?? onAddBooks;
+        for (let offset = 0; offset < ids.length; offset += collectionBatchSize) {
+          await update(collection.id, ids.slice(offset, offset + collectionBatchSize));
+        }
       }
       onDone();
     } catch {
-      setError("未能完成加入操作，已有的珍藏关系不会被移除。");
+      setError(onRemoveBooks ? "未能完成移出操作，请重试。" : "未能完成加入操作，请重试。");
     } finally {
       setWorking(false);
     }
@@ -88,7 +103,9 @@ export function AddToCollectionsDialog({
     setError(null);
     try {
       const created = await onCreateCollection(name);
-      await onAddBooks(created.id, bookIds);
+      for (let offset = 0; offset < bookIds.length; offset += collectionBatchSize) {
+        await onAddBooks(created.id, bookIds.slice(offset, offset + collectionBatchSize));
+      }
       onDone();
     } catch {
       setError("未能创建珍藏，请检查名称后重试。");
@@ -110,8 +127,8 @@ export function AddToCollectionsDialog({
               <FolderPlus size={21} weight="duotone" />
             </span>
             <div>
-              <h2 id="add-to-collections-title">加入珍藏</h2>
-              <p>为已选择的 {bookIds.length} 本书添加归组，不会改变已有归组。</p>
+              <h2 id="add-to-collections-title">{onRemoveBooks ? "移出珍藏" : "加入珍藏"}</h2>
+              <p>已选择 {bookIds.length} 本书。</p>
             </div>
           </div>
           <button className="icon-button" type="button" aria-label="关闭" onClick={onCancel} disabled={disabled}>
@@ -120,7 +137,7 @@ export function AddToCollectionsDialog({
         </header>
 
         <div className="collection-dialog__body">
-          <section className="collection-dialog__create">
+          {!onRemoveBooks && <section className="collection-dialog__create">
             <label htmlFor="new-collection-name">新珍藏名称</label>
             <div>
               <input
@@ -140,7 +157,7 @@ export function AddToCollectionsDialog({
                 <Plus size={17} />创建并加入
               </button>
             </div>
-          </section>
+          </section>}
 
           <div className="collection-dialog__list" aria-label="现有珍藏">
             {memberships === null && !error ? (
@@ -150,18 +167,19 @@ export function AddToCollectionsDialog({
             ) : collections.map((collection) => {
               const includedCount = bookIds.length - missingBookIds(collection.id).length;
               const fullyIncluded = includedCount === bookIds.length;
+              const eligible = onRemoveBooks ? includedCount > 0 : !fullyIncluded;
               return (
                 <label className="collection-choice" key={collection.id} data-complete={fullyIncluded}>
                   <input
                     type="checkbox"
-                    checked={fullyIncluded || chosen.has(collection.id)}
-                    disabled={disabled || fullyIncluded}
+                    checked={(!onRemoveBooks && fullyIncluded) || chosen.has(collection.id)}
+                    disabled={disabled || !eligible}
                     onChange={() => toggleCollection(collection.id)}
                   />
                   <span>
                     <strong>{collection.name}</strong>
                     <small>
-                      {fullyIncluded
+                      {onRemoveBooks ? `已包含 ${includedCount} 本` : fullyIncluded
                         ? `已包含全部 ${bookIds.length} 本`
                         : `已包含 ${includedCount} 本，可加入 ${bookIds.length - includedCount} 本`}
                     </small>
@@ -181,7 +199,7 @@ export function AddToCollectionsDialog({
             disabled={disabled || memberships === null || chosen.size === 0}
             onClick={() => void addToChosen()}
           >
-            {working ? "正在加入" : "加入所选珍藏"}
+            {onRemoveBooks ? working ? "正在移出" : "移出所选珍藏" : working ? "正在加入" : "加入所选珍藏"}
           </button>
         </footer>
       </LibraryDialog>

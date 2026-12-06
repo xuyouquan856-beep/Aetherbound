@@ -17,7 +17,7 @@ export function summarizeImportItems(items: LibraryImportItemResult[]) {
     }
     if (item.status === "imported") imported += 1;
     else duplicate += 1;
-    if (item.book.format === "epub" &&
+    if (item.book.format !== "txt" &&
       (item.book.preparationStatus === "queued" || item.book.preparationStatus === "preparing")) {
       preparing += 1;
     }

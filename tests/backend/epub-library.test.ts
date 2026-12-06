@@ -243,6 +243,9 @@ describe("EPUB library import", () => {
     // Listing books resolves the same controlled URL.
     const listed = (await service.listBooks()).find((item) => item.id === book.id);
     expect(listed?.coverUrl).toBe(book.coverUrl);
+    const custom = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XEtcAAAAASUVORK5CYII=", "base64");
+    expect(service.setCustomCover(book.id, custom).coverUrl).toMatch(/\/custom-cover$/);
+    expect(service.clearCustomCover(book.id).coverUrl).toBe(book.coverUrl);
     opened.close();
   });
 

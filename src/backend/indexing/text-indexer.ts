@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { ReaderError } from "../../shared/errors.js";
 
 export interface TextUnit {
   unitIndex: number;
@@ -16,7 +17,7 @@ export interface IndexState {
   updatedAt: string;
 }
 
-export type TextExtractor = (bookId: string, sourceRevision: string) => AsyncIterable<TextUnit>;
+export type TextExtractor = (bookId: string, sourceRevision: string, signal?: AbortSignal) => AsyncIterable<TextUnit>;
 
 export interface FulltextResult {
   bookId: string;
@@ -25,7 +26,8 @@ export interface FulltextResult {
   unitIndex: number;
 }
 
-export type IndexableBook = { id: string; format: "txt" | "epub" };
+export type IndexableBook = { id: string; format: BookFormat };
+type BookFormat = import("../../shared/book-formats.js").BookFormat;
 
 const currentSource = `SELECT source_revision FROM book_sources WHERE book_id = books.id
   ORDER BY verified_at DESC, id ASC LIMIT 1`;
@@ -33,9 +35,14 @@ const currentSource = `SELECT source_revision FROM book_sources WHERE book_id = 
 export class TextIndexer {
   private readonly queue: string[] = [];
   private readonly queued = new Set<string>();
-  private readonly activeBooks = new Map<string, { sourceRevision: string; task: Promise<void> }>();
+  private readonly activeBooks = new Map<string, {
+    sourceRevision: string;
+    task: Promise<void>;
+    controller: AbortController;
+  }>();
   private readonly idleWaiters = new Set<() => void>();
   private pumpScheduled = false;
+  private stopped = false;
 
   constructor(
     private readonly db: Database.Database,
@@ -44,6 +51,7 @@ export class TextIndexer {
   ) {}
 
   enqueue(bookId: string): void {
+    if (this.stopped) return;
     const sourceRevision = this.getSourceRevision(bookId);
     if (!sourceRevision) return;
     const current = this.getIndexState(bookId);
@@ -67,6 +75,8 @@ export class TextIndexer {
         error_code=NULL,
         updated_at=excluded.updated_at
     `).run(bookId, sourceRevision, now);
+    const active = this.activeBooks.get(bookId);
+    if (active?.sourceRevision !== sourceRevision) active?.controller.abort();
     if (this.queued.has(bookId)) return;
     this.queue.push(bookId);
     this.queued.add(bookId);
@@ -93,7 +103,7 @@ export class TextIndexer {
       LEFT JOIN book_index_state i ON i.book_id = books.id
       WHERE s.availability_status = 'available'
         AND (
-          (books.format = 'epub' AND p.state = 'ready')
+          (books.format <> 'txt' AND p.state = 'ready')
           OR books.format = 'txt'
         )
         AND (
@@ -116,6 +126,7 @@ export class TextIndexer {
   }
 
   async indexBook(bookId: string): Promise<void> {
+    if (this.stopped) return;
     const sourceRevision = this.getSourceRevision(bookId);
     if (!sourceRevision) return;
     const active = this.activeBooks.get(bookId);
@@ -126,16 +137,17 @@ export class TextIndexer {
       return this.indexBook(bookId);
     }
 
-    const task = this.indexRevision(bookId, sourceRevision).finally(() => {
+    const controller = new AbortController();
+    const task = this.indexRevision(bookId, sourceRevision, controller.signal).finally(() => {
       this.activeBooks.delete(bookId);
       this.schedulePump();
       this.resolveIdle();
     });
-    this.activeBooks.set(bookId, { sourceRevision, task });
+    this.activeBooks.set(bookId, { sourceRevision, task, controller });
     return task;
   }
 
-  private async indexRevision(bookId: string, sourceRev: string): Promise<void> {
+  private async indexRevision(bookId: string, sourceRev: string, signal: AbortSignal): Promise<void> {
     const now = new Date().toISOString();
 
     // Check if already indexed with same sourceRevision
@@ -179,17 +191,22 @@ export class TextIndexer {
       // Batch rather than buffering the whole book: a large novel would otherwise
       // sit in the heap in full before the first row is written.
       let batch: TextUnit[] = [];
+      let batchChars = 0;
       let indexed = 0;
-      for await (const unit of this.extractor(bookId, sourceRev)) {
+      for await (const unit of this.extractor(bookId, sourceRev, signal)) {
+        signal.throwIfAborted();
         batch.push(unit);
-        if (batch.length >= TextIndexer.BatchSize) {
+        batchChars += unit.charCount;
+        if (batch.length >= TextIndexer.BatchSize || batchChars >= 32 * 1024) {
           if (!canWrite()) return;
           commitBatch(batch);
           indexed += batch.length;
           batch = [];
+          batchChars = 0;
           await new Promise<void>((resolve) => setImmediate(resolve));
         }
       }
+      signal.throwIfAborted();
       if (!canWrite()) return;
       if (batch.length > 0) {
         commitBatch(batch);
@@ -201,6 +218,12 @@ export class TextIndexer {
       ).run(indexed, indexed, new Date().toISOString(), bookId, sourceRev);
     } catch (cause) {
       if (!canWrite()) return;
+      if (signal.aborted) {
+        this.db.prepare(
+          "UPDATE book_index_state SET state='pending', updated_at=? WHERE book_id=? AND source_revision=?",
+        ).run(new Date().toISOString(), bookId, sourceRev);
+        return;
+      }
       this.db.prepare(
         "UPDATE book_index_state SET state='error', error_code=?, updated_at=? WHERE book_id=? AND source_revision=?"
       ).run((cause as { code?: string } | null)?.code ?? "INDEX_FAILED", new Date().toISOString(), bookId, sourceRev);
@@ -209,6 +232,7 @@ export class TextIndexer {
   }
 
   removeBook(bookId: string): void {
+    this.activeBooks.get(bookId)?.controller.abort();
     if (this.queued.delete(bookId)) {
       const index = this.queue.indexOf(bookId);
       this.queue.splice(index, 1);
@@ -217,10 +241,22 @@ export class TextIndexer {
     this.db.prepare("DELETE FROM book_index_state WHERE book_id = ?").run(bookId);
   }
 
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.queue.length = 0;
+    this.queued.clear();
+    const active = [...this.activeBooks.values()];
+    const reason = new ReaderError("CANCELLED", "Text indexing stopped.");
+    for (const { controller } of active) controller.abort(reason);
+    await Promise.allSettled(active.map(({ task }) => task));
+    this.resolveIdle();
+  }
+
   search(
     query: string,
     limit = 20,
     offset = 0,
+    format?: BookFormat,
   ): Array<{ bookId: string; title: string; matchSnippet: string; unitIndex: number }> {
     const trimmed = query.trim();
     if (!trimmed) return [];
@@ -231,7 +267,7 @@ export class TextIndexer {
     // three characters. Two-character CJK words are extremely common, so fall back
     // to an indexed LIKE scan rather than returning nothing.
     if (shortestTermLength(trimmed) < 3) {
-      return this.searchBySubstring(trimmed, safeLimit, safeOffset);
+      return this.searchBySubstring(trimmed, safeLimit, safeOffset, format);
     }
 
     const ftsQuery = fts5Escape(trimmed);
@@ -243,8 +279,8 @@ export class TextIndexer {
       "FROM book_content_fts f JOIN books ON books.id = f.book_id " +
       "JOIN book_index_state i ON i.book_id = f.book_id AND i.state = 'ready' " +
       `JOIN book_sources s ON s.source_revision = i.source_revision AND s.source_revision = (${currentSource}) AND s.availability_status = 'available' ` +
-      "WHERE book_content_fts MATCH ? ORDER BY rank LIMIT ? OFFSET ?"
-    ).all(ftsQuery, safeLimit, safeOffset) as Array<{ book_id: string; title: string; snip: string; unit_index: number }>)
+      "WHERE book_content_fts MATCH ? AND (? IS NULL OR books.format=?) ORDER BY rank LIMIT ? OFFSET ?"
+    ).all(ftsQuery, format ?? null, format ?? null, safeLimit, safeOffset) as Array<{ book_id: string; title: string; snip: string; unit_index: number }>)
       .map((row) => ({
         bookId: row.book_id,
         title: row.title,
@@ -257,6 +293,7 @@ export class TextIndexer {
     query: string,
     limit: number,
     offset: number,
+    format?: BookFormat,
   ): Array<{ bookId: string; title: string; matchSnippet: string; unitIndex: number }> {
     const pattern = `%${escapeLikePattern(query)}%`;
     const rows = this.db.prepare(
@@ -265,10 +302,10 @@ export class TextIndexer {
        JOIN books ON books.id = u.book_id
        JOIN book_index_state i ON i.book_id = u.book_id AND i.state = 'ready'
        JOIN book_sources s ON s.source_revision = i.source_revision AND s.source_revision = (${currentSource}) AND s.availability_status = 'available'
-       WHERE u.content LIKE ? ESCAPE '\\'
+       WHERE u.content LIKE ? ESCAPE '\\' AND (? IS NULL OR books.format=?)
        ORDER BY books.updated_at DESC, u.unit_index
        LIMIT ? OFFSET ?`,
-    ).all(pattern, limit, offset) as Array<{
+    ).all(pattern, format ?? null, format ?? null, limit, offset) as Array<{
       book_id: string;
       title: string;
       content: string;
@@ -321,7 +358,7 @@ export class TextIndexer {
   private static readonly BatchSize = 200;
 
   private schedulePump() {
-    if (this.pumpScheduled) return;
+    if (this.stopped || this.pumpScheduled) return;
     this.pumpScheduled = true;
     setImmediate(() => {
       this.pumpScheduled = false;

@@ -34,7 +34,8 @@ export function useDeferredAppearance(
     const themeChanged = draftRef.current.theme !== next.theme;
     draftRef.current = next;
     const paint = () => { setDraft(next); setLayout(current => appearanceWithPaint(current, next)); };
-    if (themeChanged && document.startViewTransition && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    if (themeChanged && document.startViewTransition && !document.querySelector("[data-reduced-motion]")
+        && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       transitionRef.current?.skipTransition();
       transitionRef.current = document.startViewTransition(() => { if (draftRef.current === next) flushSync(paint); });
       void transitionRef.current.finished.catch(() => undefined);

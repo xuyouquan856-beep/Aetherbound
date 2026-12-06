@@ -100,7 +100,7 @@ describe("AllBooksView organization controls", () => {
     expect(props.onOpen).not.toHaveBeenCalled();
   });
 
-  it("offers an opt-in original-file deletion choice in the removal confirmation", async () => {
+  it("remembers the last confirmed original-file choice when reopening the removal dialog", async () => {
     const props = renderView();
     fireEvent.click(screen.getByRole("button", { name: "编辑书架" }));
     fireEvent.click(screen.getByRole("button", { name: "选择《长夜书》" }));
@@ -110,6 +110,21 @@ describe("AllBooksView organization controls", () => {
     fireEvent.click(deleteOriginal);
     fireEvent.click(screen.getByRole("button", { name: "确认移出" }));
     await waitFor(() => expect(props.onRemove).toHaveBeenCalledWith(["book-1"], true));
+    await waitFor(() => expect(screen.getByRole("button", { name: "编辑书架" })).toBeVisible());
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑书架" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择《星海书》" }));
+    fireEvent.click(screen.getByRole("button", { name: "移出书架" }));
+    const remembered = screen.getByRole("checkbox", { name: /同时删除原始文件/ });
+    expect(remembered).toBeChecked();
+    fireEvent.click(remembered);
+    fireEvent.click(screen.getByRole("button", { name: "确认移出" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "编辑书架" })).toBeVisible());
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑书架" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择《终幕书》" }));
+    fireEvent.click(screen.getByRole("button", { name: "移出书架" }));
+    expect(screen.getByRole("checkbox", { name: /同时删除原始文件/ })).not.toBeChecked();
   });
 
   it("starts removal confirmation on Cancel and restores shelf focus on Escape", () => {
@@ -127,7 +142,7 @@ describe("AllBooksView organization controls", () => {
     expect(props.onRemove).not.toHaveBeenCalled();
   });
 
-  it("resets deletion consent when reopening a confirmation before its exit animation ends", async () => {
+  it("keeps the last confirmed choice when a changed checkbox is cancelled", async () => {
     const animate = vi.fn(() => ({ finished: new Promise<void>(() => undefined), cancel: vi.fn() }));
     const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
     Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
@@ -138,6 +153,7 @@ describe("AllBooksView organization controls", () => {
       fireEvent.click(screen.getByRole("button", { name: "移出书架" }));
       fireEvent.click(screen.getByRole("checkbox", { name: /同时删除原始文件/ }));
       fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      expect(props.onRemove).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole("button", { name: "移出书架" }));
       expect(screen.getByRole("checkbox", { name: /同时删除原始文件/ })).not.toBeChecked();
       fireEvent.click(screen.getByRole("button", { name: "确认移出" }));
@@ -159,7 +175,8 @@ describe("AllBooksView organization controls", () => {
     renderView();
 
     expect(within(screen.getByLabelText("排序")).getAllByRole("option")).toHaveLength(5);
-    expect(within(screen.getByLabelText("筛选")).getAllByRole("option")).toHaveLength(6);
+    expect(within(screen.getByLabelText("筛选")).getAllByRole("option").map(option => option.textContent))
+      .toEqual(["全部", "未读", "阅读中", "已读完", "TXT", "EPUB", "AZW3", "MOBI", "FB2"]);
     expect(screen.getByRole("group", { name: "显示方式" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "舒适封面" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "紧凑封面" })).toBeInTheDocument();

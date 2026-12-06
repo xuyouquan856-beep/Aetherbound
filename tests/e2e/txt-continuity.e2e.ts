@@ -6,13 +6,53 @@ import Database from "better-sqlite3";
 import { LibraryService } from "../../src/backend/library/library-service.js";
 import { openDatabase } from "../../src/backend/storage/database.js";
 import { ProgressRepository } from "../../src/backend/storage/progress-repository.js";
-import { createTxtLocator } from "../../src/formats/txt/locator.js";
+import { createTxtLocator, indexTxtCodePoints } from "../../src/formats/txt/locator.js";
 
 async function openBook(page: Page) {
   await page.waitForURL(url => url.protocol === "reader-app:");
   await page.getByRole("region", { name: "最近加入" }).getByRole("button", { name: "打开《续读测试》" }).click();
   await expect(page.locator(".reader-transition-stage")).toHaveAttribute("data-reader-phase", "active");
 }
+
+test("restores a late position in a 10 MB TXT without chapter headings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "reader-large-txt-"));
+  const profile = join(root, "profile");
+  const path = join(root, "续读测试.txt");
+  const paragraph = "长风吹过山间，雨水落在窗边。".repeat(26) + "\n";
+  const needle = "海风收起今夜的信笺";
+  const prefix = "续读测试\n\n" + paragraph.repeat(10_000);
+  const text = prefix + needle + "\n" + paragraph.repeat(50);
+  expect(Buffer.byteLength(text)).toBeGreaterThan(10 * 1024 * 1024);
+  let app: ElectronApplication | undefined;
+  try {
+    await writeFile(path, text);
+    const opened = openDatabase(profile);
+    try {
+      const library = new LibraryService(opened.db);
+      const book = await library.importTxt(path);
+      const document = await library.readDocument(book.id);
+      expect(document.chapters).toHaveLength(1);
+      const points = indexTxtCodePoints(text);
+      const location = createTxtLocator({
+        chapter: document.chapters[0]!, chapterText: text, characterOffset: prefix.length,
+        points, sourceRevision: document.sourceRevision, totalProgression: prefix.length / points.length,
+      });
+      new ProgressRepository(opened.db).save(book.id, location, new Date().toISOString());
+    } finally {
+      opened.close();
+    }
+    app = await electron.launch({
+      args: [resolve("out/main/index.js")],
+      env: { ...process.env, READER_DATA_ROOT: profile },
+    });
+    const page = await app.firstWindow();
+    await openBook(page);
+    await expect(page.getByText(needle, { exact: true })).toBeInViewport();
+  } finally {
+    await app?.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
 
 test("a height-only window resize recomputes the TXT page extent", async () => {
   const root = await mkdtemp(join(tmpdir(), "reader-txt-height-"));

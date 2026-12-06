@@ -5,6 +5,10 @@ import Database from "better-sqlite3";
 import { expect, it } from "vitest";
 import { openDatabase, restoreLibraryIntoEmptyProfile } from "../../src/backend/storage/database.js";
 import { exportLibraryBackup, stageLibraryRestore } from "../../src/backend/storage/library-backup.js";
+import { SettingsRepository } from "../../src/backend/storage/settings-repository.js";
+import { DefaultTxtPreferences, type TxtPreferences } from "../../src/shared/txt-chapter-rule.js";
+import { ReadingRecordsService } from "../../src/backend/records/reading-records-service.js";
+import { BookRepository } from "../../src/backend/storage/book-repository.js";
 
 it("restores a validated snapshot at next open and preserves the replaced database", async () => {
   const root = await mkdtemp(join(tmpdir(), "reader-backup-"));
@@ -14,12 +18,34 @@ it("restores a validated snapshot at next open and preserves the replaced databa
   try {
     const writeTitle = (title: string) => opened.db.prepare("INSERT OR REPLACE INTO books(id,format,title,created_at,updated_at) VALUES ('book','txt',?,'now','now')").run(title);
     writeTitle("原书库");
+    const preferences: TxtPreferences = { ...DefaultTxtPreferences, rule: { preset: "numbered" } };
+    new SettingsRepository(opened.db).saveTxtPreferences("book", preferences);
+    new SettingsRepository(opened.db).saveReducedMotion(true);
+    new SettingsRepository(opened.db).saveCompanion({ pinned: true, opacity: 75, minimal: true, bossKey: "Ctrl+Alt+F8", bossEnabled: true });
+    const readingRecord = new ReadingRecordsService(opened.db).save({
+      bookId: "book", bookTitle: "原书库", author: null, kind: "quote", text: "旧书原句",
+      note: "", color: "purple", tags: ["备份"], location: null, pinned: false, enabled: false,
+    });
+    const cover = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const bookRepository = new BookRepository(opened.db);
+    bookRepository.setCustomCover("book", "custom-cover-1", cover);
+    bookRepository.setTags("book", ["测试书签"]);
     await exportLibraryBackup(opened, backup, { "aetherbound.library.motion": "off" });
+    new SettingsRepository(opened.db).saveTxtPreferences("book", null);
+    new SettingsRepository(opened.db).saveReducedMotion(false);
+    bookRepository.clearCustomCover("book");
+    bookRepository.setTags("book", []);
     writeTitle("后来编辑");
     await stageLibraryRestore(opened, backup, { "aetherbound.library.motion": "on" });
     expect(opened.db.prepare("SELECT title FROM books").pluck().get()).toBe("后来编辑");
     opened.close();
     opened = openDatabase(profile);
+    expect(new SettingsRepository(opened.db).getTxtPreferences("book")).toEqual(preferences);
+    expect(new SettingsRepository(opened.db).getReducedMotion()).toBe(true);
+    expect(new SettingsRepository(opened.db).getCompanion()).toMatchObject({ pinned: true, opacity: 75, minimal: true, bossKey: "Ctrl+Alt+F8", bossEnabled: true });
+    expect(new ReadingRecordsService(opened.db).get(readingRecord.id)).toEqual(readingRecord);
+    expect(new BookRepository(opened.db).getCustomCover("book", "custom-cover-1")).toEqual(cover);
+    expect(opened.db.prepare("SELECT tags_json FROM book_tags WHERE book_id='book'").pluck().get()).toBe('["测试书签"]');
     expect(opened.db.prepare("SELECT title FROM books").pluck().get()).toBe("原书库");
     expect(opened.db.prepare("SELECT value_json FROM settings WHERE key='restoredLocalPreferences'").pluck().get()).toBe('{"aetherbound.library.motion":"off"}');
     const backups = await readdir(join(profile, "backups"));

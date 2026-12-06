@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReadingRecordColorSchema } from "../../../shared/reading-records.js";
 import {
   EpubReadingLocationSchema,
   KeyBindingSchema,
@@ -41,7 +42,7 @@ const EpubSelectionSchema = z.object({
 const EpubMarkSchema = z.object({
   id: z.string().min(1).max(128), location: EpubReadingLocationSchema,
   endLocation: EpubReadingLocationSchema.optional(),
-  color: z.enum(["cyan", "yellow", "pink"]),
+  color: ReadingRecordColorSchema,
 }).strict();
 const EpubSearchResultSchema = z.object({
   id: z.string().min(1).max(128), text: z.string().max(512),
@@ -50,6 +51,7 @@ const EpubSearchResultSchema = z.object({
 }).strict();
 
 export const EpubRunnerCommandSchema = z.discriminatedUnion("command", [
+  z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("reducedMotion"), enabled: z.boolean() }).strict(),
   z.object({ channel: z.literal("reader-epub-command"), ...IdentityFields, command: z.literal("scrollPixels"), pixels: z.number().min(1).max(100) }).strict(),
   z.object({
     channel: z.literal("reader-epub-command"),

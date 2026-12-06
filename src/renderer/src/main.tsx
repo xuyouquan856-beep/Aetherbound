@@ -16,6 +16,10 @@ import "./styles/library-effects.css";
 import "./styles/window-home.css";
 import "./styles/interactions.css";
 import "./styles/crystal-collections.css";
+import "./styles/selection-menus.css";
+import "./styles/phase-2-motion.css";
+import "./styles/companion-window.css";
+import "./styles/reading-analytics.css";
 
 installReaderOpenTraceDebugTarget(
   window as unknown as Record<string, unknown>,

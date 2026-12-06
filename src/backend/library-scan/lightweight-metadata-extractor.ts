@@ -162,7 +162,7 @@ export class LightweightMetadataExtractor {
   async extract(input: {
     absolutePath: string;
     displayFileName: string;
-    format: "txt" | "epub";
+    format: import("../../shared/book-formats.js").BookFormat;
   }): Promise<InventoryMetadata> {
     if (input.format === "txt") {
       const filenameTitle = extractTitleFromFilename(input.displayFileName);
@@ -200,6 +200,11 @@ export class LightweightMetadataExtractor {
       };
     }
 
+    if (input.format !== "epub") return {
+      metadataVersion: 1,
+      title: extractTitleFromFilename(input.displayFileName),
+      author: null, language: null, identifier: null, source: "filename",
+    };
     const meta = await extractEpubMetadata(input.absolutePath);
 
     return {

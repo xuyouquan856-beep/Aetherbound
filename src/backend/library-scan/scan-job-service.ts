@@ -26,7 +26,9 @@ export type ScanJobServiceDependencies = {
   roots: LibraryRootRepository;
   inventory: FileInventoryRepository;
   jobs: ScanJobRepository;
-  metadataExtractor: LightweightMetadataExtractor;
+  metadataExtractor: { extract(
+    input: Parameters<LightweightMetadataExtractor["extract"]>[0], signal?: AbortSignal,
+  ): ReturnType<LightweightMetadataExtractor["extract"]> };
   resolutionService: LocalResolutionService;
   getManagedRoot(): Promise<string | null>;
   canonicalizeRoot(path: string): Promise<string>;
@@ -324,7 +326,7 @@ export class ScanJobService {
             absolutePath,
             displayFileName: item.relativePath,
             format: item.format,
-          });
+          }, signal);
           signal.throwIfAborted();
           const facts = await lstat(absolutePath);
           signal.throwIfAborted();

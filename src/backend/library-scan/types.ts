@@ -14,7 +14,7 @@ export type LibraryRootRecord = {
 
 export type InventoryEntryInput = {
   relativePath: string;
-  format: "txt" | "epub";
+  format: import("../../shared/book-formats.js").BookFormat;
   fileSize: number;
   modifiedAt: string;
 };

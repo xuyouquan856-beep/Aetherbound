@@ -68,8 +68,28 @@ describe("BookPreparationCoordinator", () => {
       100,
     );
     await coordinator.stop();
-    expect(prepare).toHaveBeenCalledWith("book-later", "revision-later");
+    expect(prepare).toHaveBeenCalledWith("book-later", "revision-later", expect.any(AbortSignal));
   });
+
+  it("aborts preparation on shutdown and leaves the job queued for restart", async () => {
+    enqueue("book-active", "revision-active", "now");
+    const started = deferred();
+    const coordinator = new BookPreparationCoordinator(jobs, {
+      prepare: async (_bookId, _revision, signal) => {
+        started.resolve();
+        return new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    coordinator.start();
+    const reading = coordinator.ensureReady("book-active");
+    const cancelled = expect(reading).rejects.toMatchObject({ code: "CANCELLED" });
+    await started.promise;
+    await coordinator.stop();
+    await cancelled;
+    expect(jobs.get("book-active")?.state).toBe("queued");
+  }, 1000);
 
   it("runs one preparation at a time and promotes one single-flight interactive book", async () => {
     enqueue("book-active", "revision-active", "2026-07-29T00:00:01.000Z");

@@ -1,0 +1,15 @@
+.companion-settings { margin-block: 22px; padding: 0 18px 18px; border-bottom: 1px solid var(--line); }
+.companion-settings > label { display: inline-flex; gap: 6px; margin: 0 16px 8px 0; }
+.companion-settings :is(form, .companion-opacity) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.companion-settings label input:not([type="checkbox"]) { margin-inline-start: 6px; }
+.companion-settings input:not([type]) { max-width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--line); padding: 7px; }
+.companion-reader-controls {
+  position: fixed; z-index: 10001; inset: 2px auto auto min(24vw, 210px); height: 30px;
+  display: flex; align-items: center; gap: 4px; color: var(--reader-title-bar-foreground, var(--ink));
+  -webkit-app-region: no-drag;
+}
+.companion-reader-controls button { min-height: 27px; height: 27px; padding: 2px 7px; font-size: 12px; color: inherit; }
+.companion-reader-controls button[aria-pressed="true"] { background: color-mix(in srgb, currentColor 18%, transparent); }
+[data-companion-minimal] :is(.reader-toolbar, .reader-tools-trigger, .reader-panel, .reader-sidebar, .reader-hints) { visibility: hidden; pointer-events: none; }
+[data-companion-minimal] .reader-shell .reader-stage { inset-inline: 0; }
+#root:has([data-companion-minimal]) .window-titlebar > span { opacity: 0; }

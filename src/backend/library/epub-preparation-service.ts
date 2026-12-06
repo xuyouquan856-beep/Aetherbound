@@ -1,27 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type Database from "better-sqlite3";
 import {
-  PublicationViewSchema,
   OpaqueBookIdSchema,
   type BookSummary,
   type PublicationView,
 } from "../../shared/contracts.js";
 import { ReaderError, type ReaderErrorCode } from "../../shared/errors.js";
-import { EpubBookFormatAdapter } from "../../formats/epub/adapter.js";
-import {
-  isDeclaredRasterCover,
-  type RasterCoverMediaType,
-} from "../../formats/epub/cover.js";
 import { EpubPolicyError } from "../../formats/epub/errors.js";
+import { inspectPreparedPublication } from "../../formats/epub/inspect-prepared.js";
 import { prepareEpub } from "../../formats/epub/prepare.js";
 import { BookRepository } from "../storage/book-repository.js";
 import { quickFingerprint } from "./fingerprint.js";
+import type { LegacyPublicationFormat } from "../../shared/book-formats.js";
+import { LibrarySearchService } from "./search-service.js";
 
 type PrepareEpubResult = Awaited<ReturnType<typeof prepareEpub>>;
+type PreparedPublicationInspection = Awaited<ReturnType<typeof inspectPreparedPublication>>;
 type QuickFacts = Awaited<ReturnType<typeof quickFingerprint>>;
+export type LegacyPublicationPreparer = (
+  task: { sourcePath: string; destinationPath: string; format: LegacyPublicationFormat },
+  signal?: AbortSignal,
+) => Promise<{ fullContentHash: string }>;
 
 /**
  * Publication covers are commonly 1000-3000px wide. The UI paints them at
@@ -57,12 +59,22 @@ export const COVER_THUMBNAIL_MAX_WIDTH = 320;
 export const COVER_THUMBNAIL_MAX_HEIGHT = 480;
 export const COVER_THUMBNAIL_JPEG_QUALITY = 82;
 
-type PreparationRuntime = {
+export type EpubPreparationRuntime = {
   prepareEpub(
     sourcePath: string,
     destinationPath: string,
     signal?: AbortSignal,
   ): Promise<PrepareEpubResult>;
+  inspectPublication(
+    path: string,
+    bookId: string,
+    sourceRevision: string,
+    signal?: AbortSignal,
+  ): ReturnType<typeof inspectPreparedPublication>;
+  preparePublication?(
+    sourcePath: string, destinationPath: string, bookId: string, sourceRevision: string, signal?: AbortSignal,
+  ): Promise<PreparedPublicationInspection & { fullContentHash: string }>;
+  prepareLegacy?: LegacyPublicationPreparer;
   quickFingerprint(path: string): Promise<QuickFacts>;
   createCoverThumbnail: CoverThumbnailer;
   createId(): string;
@@ -83,16 +95,19 @@ function adapterErrorCode(
 
 export class EpubPreparationService {
   private readonly books: BookRepository;
-  private readonly runtime: PreparationRuntime;
+  private readonly runtime: EpubPreparationRuntime;
 
   constructor(
     private readonly db: Database.Database,
     private readonly dataRoot: string,
-    runtime: Partial<PreparationRuntime> = {},
+    runtime: Partial<EpubPreparationRuntime> = {},
   ) {
     this.books = new BookRepository(db);
     this.runtime = {
       prepareEpub: runtime.prepareEpub ?? prepareEpub,
+      inspectPublication: runtime.inspectPublication ?? inspectPreparedPublication,
+      preparePublication: runtime.preparePublication,
+      prepareLegacy: runtime.prepareLegacy,
       quickFingerprint: runtime.quickFingerprint ?? quickFingerprint,
       createCoverThumbnail: runtime.createCoverThumbnail ?? (async () => null),
       createId: runtime.createId ?? randomUUID,
@@ -111,6 +126,7 @@ export class EpubPreparationService {
     sourceRevision: string,
     signal?: AbortSignal,
   ): Promise<PrepareResult> {
+    signal?.throwIfAborted();
     if (![bookId, sourceRevision].every(value => OpaqueBookIdSchema.safeParse(value).success)) {
       throw new ReaderError("INVALID_REQUEST", "Invalid publication identity.");
     }
@@ -119,8 +135,8 @@ export class EpubPreparationService {
     if (!source || !book) {
       throw new ReaderError("BOOK_NOT_FOUND", "The book no longer exists.");
     }
-    if (book.format !== "epub") {
-      throw new ReaderError("FORMAT_NOT_SUPPORTED", "The book is not an EPUB.");
+    if (book.format === "txt" || (book.format !== "epub" && !this.runtime.prepareLegacy)) {
+      throw new ReaderError("FORMAT_NOT_SUPPORTED", "Publication format is unsupported.");
     }
     if (source.sourceRevision !== sourceRevision) {
       throw new ReaderError("SOURCE_CHANGED", "The source revision is obsolete.");
@@ -148,39 +164,11 @@ export class EpubPreparationService {
     }
     try {
       await mkdir(stagingDir, { recursive: true });
-      const prepared = await this.runtime.prepareEpub(
-        source.sourcePath,
-        stagingBook,
-        signal,
+      signal?.throwIfAborted();
+      const { publication, cover, fullContentHash } = await this.prepareStagingPublication(
+        book.format, source.sourcePath, stagingBook, bookId, sourceRevision, signal,
       );
-      const adapter = new EpubBookFormatAdapter(
-        async () => new Uint8Array(await readFile(stagingBook)),
-      );
-      let publication: PublicationView;
-      let cover: { bytes: Uint8Array; mediaType: RasterCoverMediaType } | null = null;
-      try {
-        const opened = await adapter.openSource({ bookId, sourceRevision });
-        if (!opened.ok) {
-          throw new ReaderError(
-            adapterErrorCode(opened.code),
-            opened.detail ?? opened.code,
-          );
-        }
-        publication = PublicationViewSchema.parse(opened.value);
-        const readCover = await adapter.readCover();
-        if (
-          readCover.ok
-          && readCover.value
-          && isDeclaredRasterCover(readCover.value.mediaType, readCover.value.bytes)
-        ) {
-          cover = {
-            bytes: readCover.value.bytes,
-            mediaType: readCover.value.mediaType,
-          };
-        }
-      } finally {
-        await adapter.close();
-      }
+      signal?.throwIfAborted();
 
       await writeFile(
         join(stagingDir, "publication.json"),
@@ -210,6 +198,7 @@ export class EpubPreparationService {
       if (!bookCache.isDirectory() || bookCache.isSymbolicLink()) {
         throw new ReaderError("FILE_NOT_READABLE", "Invalid book cache directory.");
       }
+      signal?.throwIfAborted();
       await rm(finalDir, { recursive: true, force: true });
       await rename(stagingDir, finalDir);
       movedToFinal = true;
@@ -235,7 +224,7 @@ export class EpubPreparationService {
             AND modified_at = ?
             AND quick_fingerprint = ?
         `).run(
-          prepared.fullContentHash,
+          fullContentHash,
           now,
           bookId,
           sourceRevision,
@@ -252,6 +241,7 @@ export class EpubPreparationService {
           publication.metadata.author,
           now,
         );
+        new LibrarySearchService(this.db).indexBook(bookId);
         // A refreshed preparation may expose text lost by an older sanitizer
         // while keeping the same source revision and saved reading anchors.
         this.db.prepare("DELETE FROM book_index_state WHERE book_id=? AND source_revision=?").run(bookId, sourceRevision);
@@ -263,12 +253,13 @@ export class EpubPreparationService {
       return {
         book: this.withPreparedCover(committed, sourceRevision, cover !== null),
         publication,
-        fullContentHash: prepared.fullContentHash,
+        fullContentHash,
       };
     } catch (error) {
       if (movedToFinal) {
         await rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
       }
+      if (signal?.aborted) throw new ReaderError("CANCELLED", "Book preparation cancelled.");
       if (error instanceof ReaderError) throw error;
       if (error instanceof EpubPolicyError) {
         throw new ReaderError(adapterErrorCode(error.code), error.message);
@@ -277,6 +268,24 @@ export class EpubPreparationService {
     } finally {
       await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     }
+  }
+
+  private async prepareStagingPublication(
+    format: Exclude<BookSummary["format"], "txt">,
+    sourcePath: string,
+    stagingBook: string,
+    bookId: string,
+    sourceRevision: string,
+    signal?: AbortSignal,
+  ) {
+    if (format === "epub" && this.runtime.preparePublication) {
+      return this.runtime.preparePublication(sourcePath, stagingBook, bookId, sourceRevision, signal);
+    }
+    const prepared = format === "epub"
+      ? await this.runtime.prepareEpub(sourcePath, stagingBook, signal)
+      : await this.runtime.prepareLegacy!({ sourcePath, destinationPath: stagingBook, format }, signal);
+    const inspection = await this.runtime.inspectPublication(stagingBook, bookId, sourceRevision, signal);
+    return { ...inspection, fullContentHash: prepared.fullContentHash };
   }
 
   private matchesStoredSource(
@@ -301,7 +310,7 @@ export class EpubPreparationService {
     sourceRevision: string,
     hasCover: boolean,
   ): BookSummary {
-    if (!hasCover) return book;
+    if (!hasCover || book.coverUrl) return book;
     return {
       ...book,
       coverUrl: `reader-resource://publication/${book.id}/${sourceRevision}/cover`,

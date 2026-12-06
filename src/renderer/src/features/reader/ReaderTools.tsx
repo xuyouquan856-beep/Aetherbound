@@ -26,7 +26,7 @@ import {
   Quotes,
   X,
 } from "@phosphor-icons/react";
-import type { ReadingRecord } from "../../../../shared/reading-records.js";
+import { parseRecordTagsInput, type ReadingRecord } from "../../../../shared/reading-records.js";
 import type { ReaderSelection } from "../../renditions/reading-tools.js";
 import type { ReaderWorkspace } from "./useReaderWorkspace.js";
 import { RelatedReadingDialog } from "./RelatedReadingDialog.js";
@@ -152,6 +152,7 @@ export function ReaderTools({
   const [color, setColor] = useState<ReadingRecord["color"]>("cyan");
   const [quoteExcerpt, setQuoteExcerpt] = useState("");
   const [quoteEnabled, setQuoteEnabled] = useState(false);
+  const [tagInput, setTagInput] = useState("");
 
   const [copied, setCopied] = useState<string | null>(null);
 
@@ -168,11 +169,12 @@ export function ReaderTools({
   const dirty =
     editing !== null &&
     (editing === "selection"
-      ? Boolean(note.trim()) || color !== "cyan"
+      ? Boolean(note.trim()) || color !== "cyan" || Boolean(tagInput.trim())
       : note !== editing.note ||
         color !== editing.color ||
         quoteExcerpt !== editing.excerpt ||
-        quoteEnabled !== editing.enabled);
+        quoteEnabled !== editing.enabled ||
+        tagInput !== (editing.tags ?? []).join(", "));
   const resumeEditing = () => {
     t.setPanel(editorKind === "bookmark" ? "bookmarks" : "notes");
     t.setToolbarOpen(true);
@@ -220,6 +222,7 @@ export function ReaderTools({
       setColor(previous?.color ?? "cyan");
       setQuoteExcerpt(previous?.excerpt ?? "");
       setQuoteEnabled(previous?.enabled ?? false);
+      setTagInput((previous?.tags ?? []).join(", "));
       setPendingAction(null);
       setEditSequence((value) => value + 1);
       t.setPanel(previous?.kind === "bookmark" ? "bookmarks" : "notes");
@@ -234,12 +237,13 @@ export function ReaderTools({
       text={
         editing === "selection" ? (selectionDraft?.text ?? "") : editing.text
       }
-      values={{ note, color, excerpt: quoteExcerpt, enabled: quoteEnabled }}
+      values={{ note, color, excerpt: quoteExcerpt, enabled: quoteEnabled, tagInput }}
       onChange={(values) => {
         setNote(values.note);
         setColor(values.color);
         setQuoteExcerpt(values.excerpt);
         setQuoteEnabled(values.enabled);
+        setTagInput(values.tagInput ?? "");
       }}
       canSave={editing !== "selection" || !!note.trim()}
       busy={t.busy}
@@ -255,13 +259,16 @@ export function ReaderTools({
       onCancel={() => protectDraft(() => setEditing(null))}
       onSave={() => {
         const afterSave = pendingAction;
+        const tags = parseRecordTagsInput(tagInput);
+        if (!tags.success) return;
         if (editing === "selection" && !note.trim()) return;
         void (
           editing === "selection"
-            ? t.saveSelection("note", note, color, selectionDraft)
+            ? t.saveSelection("note", note, color, selectionDraft, tags.data)
             : t.update(editing, {
                 note,
                 color,
+                tags: tags.data,
                 ...(editing.kind === "quote"
                   ? { excerpt: quoteExcerpt, enabled: quoteEnabled }
                   : {}),
@@ -561,6 +568,7 @@ export function ReaderTools({
       {((!editing && (t.error || t.notice)) || saveError) && (
         <div
           className="reader-tools-feedback"
+          data-success={!t.error && !saveError || undefined}
           role={t.error || saveError ? "alert" : "status"}
         >
           {(!editing && t.error) || saveError || (!editing && t.notice)}
@@ -571,6 +579,7 @@ export function ReaderTools({
           )}
         </div>
       )}
+      {copied === "已复制" && <div className="reader-action-toast" role="status"><Copy size={15} /> 已复制选文</div>}
     </>
   );
 }

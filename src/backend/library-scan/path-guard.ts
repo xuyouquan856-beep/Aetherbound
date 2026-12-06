@@ -1,9 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import { extname, relative } from "node:path";
 import { ReaderError } from "../../shared/errors.js";
-
-/** Formats the scan system is allowed to handle. */
-const MANAGED_EXTENSIONS = [".txt", ".epub"];
+import { formatFromExtension } from "../../shared/book-formats.js";
 
 /**
  * Resolves a candidate path and proves it is a plain book file inside `root`.
@@ -40,8 +38,8 @@ export async function assertManagedFile(root: string, candidate: string): Promis
 
   const facts = await stat(canonicalCandidate);
   if (!facts.isFile()) throw new ReaderError("INVALID_REQUEST", "只允许管理普通图书文件。");
-  if (!MANAGED_EXTENSIONS.includes(extname(canonicalCandidate).toLowerCase())) {
-    throw new ReaderError("FORMAT_NOT_SUPPORTED", "扫描系统只处理 TXT 和 EPUB。");
+  if (!formatFromExtension(extname(canonicalCandidate))) {
+    throw new ReaderError("FORMAT_NOT_SUPPORTED", "不支持该书籍格式。");
   }
   return canonicalCandidate;
 }

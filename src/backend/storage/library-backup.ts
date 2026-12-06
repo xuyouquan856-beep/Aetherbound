@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { constants, copyFileSync, existsSync, linkSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { ReaderError } from "../../shared/errors.js";
-import { OpaqueBookIdSchema } from "../../shared/contracts.js";
+import { LibraryImportFormatSchema, OpaqueBookIdSchema } from "../../shared/contracts.js";
 import { migrate, migrations, type OpenedDatabase } from "./database.js";
 
 const RestoreFile = "reader.pending-restore.db";
@@ -62,6 +62,9 @@ export function writeDatabaseSnapshot(db: Database.Database, target: string, pre
 
 export function exportLibraryBackup(opened: Pick<OpenedDatabase, "db">, target: string, localPreferences: Record<string, string>) {
   writeDatabaseSnapshot(opened.db, target, copy => {
+    // The database snapshot already includes global and per-book TXT preferences
+    // from settings, reading records, and custom book metadata including cover blobs.
+    // Renderer-local preferences are the only extra input.
     snapshotPreferences(copy, "restoredLocalPreferences", JSON.stringify(localPreferences));
   });
 }
@@ -157,6 +160,11 @@ function applyRestoreCandidate(root: string, candidatePath: string, migrateCandi
 }
 
 function assertPublicationIdentities(db: Database.Database, hasJobs: boolean) {
+  for (const format of db.prepare("SELECT DISTINCT format FROM books").pluck().iterate()) {
+    if (!LibraryImportFormatSchema.safeParse(format).success) {
+      throw new ReaderError("DATABASE_ERROR", "备份含有无效的书籍格式。");
+    }
+  }
   const queries = [
     "SELECT id AS identity FROM books",
     "SELECT source_revision AS identity FROM book_sources",

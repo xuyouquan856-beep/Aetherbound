@@ -34,9 +34,10 @@ export type EpubRenditionHandle = {
 };
 
 type Props = {
+  reducedMotion?: boolean;
   onUserInput?(): void;
   publication: PublicationView;
-  publicationBytes: Uint8Array;
+  publicationBytes: Uint8Array | null;
   appearance: ReadingAppearance;
   restoreLocation: EpubReadingLocationV1 | null;
   onLocation(location: EpubReadingLocationV1, tocHref?: string): void;
@@ -65,6 +66,7 @@ function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function EpubRendition({
+  reducedMotion = false,
   onUserInput,
   publication, publicationBytes, appearance: preferredAppearance, restoreLocation, onLocation, onReady, onPhase, onError, onKeystroke,
   onHistoryState, nonce: suppliedNonce,
@@ -75,9 +77,10 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
   const effectiveColumns=readerColumnCount(preferredAppearance.epubColumns,width,preferredAppearance.fontSize);
   const appearance=useMemo(()=>({...preferredAppearance,epubColumns:effectiveColumns===2?"double" as const:"single" as const}),[preferredAppearance,effectiveColumns]);
   const onUserInputRef = useRef(onUserInput); onUserInputRef.current = onUserInput;
-  const openingFrameRef = useRef(0);
   const nonceRef = useRef(suppliedNonce ?? createNonce());
   const readyRef = useRef(false);
+  const loadedFrame = useRef<EpubRunnerIdentity | null>(null);
+  const openedFrame = useRef<EpubRunnerIdentity | null>(null);
   const layoutTransactionRef = useRef(0);
   const latestLayoutRef = useRef(0);
   const activeLayoutRef = useRef<number | null>(null);
@@ -107,6 +110,23 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
     }
     contentWindow.postMessage(message, EPUB_RUNNER_ORIGIN);
   };
+
+  function openFrame() {
+    if (!publicationBytes || loadedFrame.current !== identity || openedFrame.current === identity) return;
+    openedFrame.current = identity;
+    // The runner waits for nonzero geometry before its first navigation.
+    const bytes = exactArrayBuffer(publicationBytes);
+    if (reducedMotion) post({ command: "reducedMotion", enabled: true });
+    post({ command: "open", bytes, appearance, restoreLocation, spine: publication.spine }, [bytes]);
+  }
+
+  useEffect(() => {
+    openFrame();
+  }, [publicationBytes, identity]);
+
+  useEffect(() => {
+    if (openedFrame.current === identity) post({ command: "reducedMotion", enabled: reducedMotion });
+  }, [reducedMotion]);
 
   const postLayout = (nextAppearance: ReadingAppearance) => {
     if (!readyRef.current) return;
@@ -233,7 +253,6 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
   }, [identity]);
 
   useEffect(() => () => {
-    cancelAnimationFrame(openingFrameRef.current);
     for (const pending of pendingSearchRef.current.values()) pending([]);
     pendingSearchRef.current.clear();
     post({ command: "dispose" });
@@ -255,20 +274,9 @@ export const EpubRendition = forwardRef<EpubRenditionHandle, Props>(function Epu
     onLoad={() => {
       readyRef.current = false;
       setReady(false);
-      cancelAnimationFrame(openingFrameRef.current);
-      // Commit the host iframe's geometry before Foliate paginates its first document.
-      openingFrameRef.current = requestAnimationFrame(() => {
-        openingFrameRef.current = requestAnimationFrame(() => {
-          const bytes = exactArrayBuffer(publicationBytes);
-          post({
-            command: "open",
-            bytes,
-            appearance,
-            restoreLocation,
-            spine: publication.spine,
-          }, [bytes]);
-        });
-      });
+      loadedFrame.current = identity;
+      openedFrame.current = null;
+      openFrame();
     }}
   />;
 });

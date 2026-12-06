@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { basename, extname } from "node:path";
+import { readFile } from "node:fs/promises";
 import type Database from "better-sqlite3";
 import type { BookSummary } from "../../shared/contracts.js";
+import { formatFromExtension, MAX_LEGACY_SOURCE_BYTES, type BookFormat } from "../../shared/book-formats.js";
 import { ReaderError } from "../../shared/errors.js";
 import { SettingsRepository } from "../storage/settings-repository.js";
 import type { TxtEncoding } from "../../shared/txt-encodings.js";
-import { openTxt } from "../../formats/txt/adapter.js";
+import { decodeTxt } from "../../formats/txt/decode.js";
+import { readTxtMetadata } from "../../formats/txt/chapters.js";
 import { BookRepository, type SourceRecord } from "../storage/book-repository.js";
 import { BookPreparationJobRepository } from "./book-preparation-job-repository.js";
+import { LibrarySearchService } from "./search-service.js";
 import {
   fullContentHash as calculateFullContentHash,
   quickFingerprint as calculateQuickFingerprint,
@@ -15,11 +19,26 @@ import {
 
 type QuickFacts = Awaited<ReturnType<typeof calculateQuickFingerprint>>;
 
+export type TxtAdmissionInspector = (
+  path: string, sourceRevision: string, encoding?: TxtEncoding,
+) => Promise<{ title: string; author: string | null }>;
+
+export function inspectTxtAdmissionBytes(bytes: Uint8Array, path: string, encoding?: TxtEncoding) {
+  const { text } = decodeTxt(bytes, encoding);
+  if (!text.trim()) throw new ReaderError("FILE_NOT_READABLE", "TXT 文件没有可阅读的正文。");
+  return readTxtMetadata(text, basename(path, extname(path)));
+}
+
+export const inspectTxtAdmission: TxtAdmissionInspector = async (path, _sourceRevision, encoding) => {
+  return inspectTxtAdmissionBytes(await readFile(path), path, encoding);
+};
+
 type AdmissionRuntime = {
   quickFingerprint(path: string): Promise<QuickFacts>;
   fullContentHash(path: string): Promise<string>;
   now(): string;
   createId(): string;
+  inspectTxt: TxtAdmissionInspector;
 };
 
 function sameFacts(left: QuickFacts, right: QuickFacts) {
@@ -45,6 +64,7 @@ export class LibraryAdmissionService {
       fullContentHash: runtime.fullContentHash ?? calculateFullContentHash,
       now: runtime.now ?? (() => new Date().toISOString()),
       createId: runtime.createId ?? randomUUID,
+      inspectTxt: runtime.inspectTxt ?? inspectTxtAdmission,
     };
   }
 
@@ -54,18 +74,19 @@ export class LibraryAdmissionService {
   }
 
   async admitEpub(path: string, targetBookId?: string): Promise<BookSummary> {
-    if (extname(path).toLowerCase() !== ".epub") {
-      throw new ReaderError("FORMAT_NOT_SUPPORTED", "Only EPUB files can be admitted here.");
+    const format = formatFromExtension(extname(path));
+    if (!format || format === "txt") {
+      throw new ReaderError("FORMAT_NOT_SUPPORTED", "This publication format is unsupported.");
     }
     const before = await this.runtime.quickFingerprint(path);
     if (!before.isFile) {
       throw new ReaderError("FILE_NOT_READABLE", "The selected item is not a regular file.");
     }
-    if (before.fileSize > 512 * 1024 * 1024) {
-      throw new ReaderError("ARCHIVE_LIMIT", "The EPUB exceeds the safe file-size limit.");
+    if (before.fileSize > (format === "epub" ? 512 * 1024 * 1024 : MAX_LEGACY_SOURCE_BYTES)) {
+      throw new ReaderError("ARCHIVE_LIMIT", "The publication exceeds the safe file-size limit.");
     }
 
-    const target = this.resolveTarget(targetBookId, "epub");
+    const target = this.resolveTarget(targetBookId, format);
     const existingPath = this.books.findSourceByPath(path);
     if (target && existingPath && existingPath.bookId !== target.bookId) {
       throw new ReaderError("INVALID_REQUEST", "The source path belongs to another book.");
@@ -85,7 +106,7 @@ export class LibraryAdmissionService {
     }
     if (!target && !existingPath) {
       const candidate = this.books.findSourceByQuickCandidate(
-        "epub",
+        format,
         before.fileSize,
         before.fingerprint,
       );
@@ -95,7 +116,7 @@ export class LibraryAdmissionService {
         if (!candidate.fullContentHash) {
           await this.verifyCandidateHash(candidate);
         }
-        const identical = this.books.findSourceByHash(hash, "epub");
+        const identical = this.books.findSourceByHash(hash, format);
         if (identical) {
           this.books.relinkSource(identical, path, before, this.runtime.now());
           return this.requireBook(identical.bookId);
@@ -141,8 +162,8 @@ export class LibraryAdmissionService {
         );
       } else {
         this.db.prepare(
-          "INSERT INTO books(id,format,title,author,created_at,updated_at) VALUES (?,'epub',?,NULL,?,?)",
-        ).run(bookId, title, now, now);
+          "INSERT INTO books(id,format,title,author,created_at,updated_at) VALUES (?,?,?,NULL,?,?)",
+        ).run(bookId, format, title, now, now);
         this.db.prepare(`
           INSERT INTO book_sources(
             id,book_id,source_path,quick_fingerprint_version,quick_fingerprint,
@@ -164,6 +185,7 @@ export class LibraryAdmissionService {
         );
       }
       this.jobs.enqueue(bookId, sourceRevision, now);
+      new LibrarySearchService(this.db).indexBook(bookId);
     })();
 
     return this.requireBook(bookId);
@@ -212,8 +234,7 @@ export class LibraryAdmissionService {
     const selectedEncoding = encoding ?? (existing ? settings.getTxtEncoding(existing.sourceRevision) : undefined);
     const bookId = existing?.bookId ?? this.runtime.createId();
     const sourceRevision = this.runtime.createId();
-    const document = await openTxt(path, sourceRevision, selectedEncoding);
-    if (!document.text.trim()) throw new ReaderError("FILE_NOT_READABLE", "TXT 文件没有可阅读的正文。");
+    const document = await this.runtime.inspectTxt(path, sourceRevision, selectedEncoding);
     await this.assertSourceUnchanged(path, before);
     const now = this.runtime.now();
 
@@ -269,7 +290,7 @@ export class LibraryAdmissionService {
 
   private resolveTarget(
     targetBookId: string | undefined,
-    format: "txt" | "epub",
+    format: BookFormat,
   ): SourceRecord | undefined {
     if (!targetBookId) return undefined;
     const targetBook = this.books.getBook(targetBookId);

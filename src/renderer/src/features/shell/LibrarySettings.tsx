@@ -2,6 +2,7 @@ import { CrystalAppearanceSettings } from "../library/CrystalAppearanceSettings.
 import type { BookSummary, ReaderShortcutProfileV1, ReadingAppearance } from "../../../../shared/contracts.js";
 import { HomeDisplaySettings } from "./HomeDisplaySettings.js";
 import { ShortcutEditor } from "../reader/ShortcutEditor.js";
+import { TxtPreferenceSettings } from "../reader/TxtPreferenceSettings.js";
 import { ArrowCounterClockwise, ArrowLeft, ArrowRight, DownloadSimple, Moon, Quotes, SidebarSimple, SlidersHorizontal, Sparkle, Sun, TextAa } from "@phosphor-icons/react";
 import { useLayoutEffect, useState, useRef, type ReactNode } from "react";
 
@@ -10,6 +11,9 @@ type SettingsSubpage = "quotes" | "reading";
 export function LibrarySettings({
   books,
   motion,
+  reducedMotion = false,
+  companionSettings,
+  onReducedMotionChange,
   collapsed,
   onMotion,
   onCollapsed,
@@ -23,6 +27,9 @@ export function LibrarySettings({
 }: {
   books: BookSummary[];
   motion: boolean;
+  reducedMotion?: boolean;
+  companionSettings?: ReactNode;
+  onReducedMotionChange?(next: boolean): void;
   collapsed: boolean;
   onMotion(): void;
   onCollapsed(): void;
@@ -127,6 +134,7 @@ export function LibrarySettings({
           <ShortcutEditor profile={shortcuts} onChange={onShortcutsChange} />
         </section>
       </div>
+      <TxtPreferenceSettings />
     </section>;
   }
   return <section className="library-settings" aria-labelledby="settings-title">
@@ -134,6 +142,8 @@ export function LibrarySettings({
     <p className="library-settings__intro">让书房按你的习惯展开。</p>
     <h2>界面与动效</h2>
     <div className="settings-row"><Sparkle size={24} /><div><h3>流光动效</h3><p>星光闪烁、银白文字和蝴蝶飞行。</p></div><button className="settings-switch" role="switch" aria-label="流光动效" aria-checked={motion} onClick={onMotion}><i /></button></div>
+    {onReducedMotionChange && <div className="settings-row"><SlidersHorizontal size={24} /><div><h3>减弱动态效果</h3><p>关闭开屏及切换动效。系统的减弱动态效果设置也会生效。</p></div><button className="settings-switch" role="switch" aria-label="减弱动态效果" aria-checked={reducedMotion} onClick={() => onReducedMotionChange(!reducedMotion)}><i /></button></div>}
+    {companionSettings}
     <div className="settings-row"><SidebarSimple size={24} /><div><h3>收起侧栏</h3><p>保留导航图标，为书架腾出更多空间。</p></div><button className="settings-switch" role="switch" aria-label="收起侧栏" aria-checked={collapsed} onClick={onCollapsed}><i /></button></div>
     <CrystalAppearanceSettings books={books} />
     <HomeDisplaySettings books={books} />

@@ -13,5 +13,6 @@ export function scoreBookQuery(book: BookSummary, normalizedQuery: string): numb
   const author = (book.author ?? "").toLocaleLowerCase();
   if (author === normalizedQuery) return 2;
   if (author.startsWith(normalizedQuery)) return 1;
-  return author.includes(normalizedQuery) ? 0 : -1;
+  if (author.includes(normalizedQuery)) return 0;
+  return [book.seriesName, ...(book.tags ?? [])].some(value => value?.toLocaleLowerCase().includes(normalizedQuery)) ? 0 : -1;
 }

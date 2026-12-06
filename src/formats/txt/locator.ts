@@ -6,8 +6,57 @@ type CreateInput = {
   chapterText: string;
   characterOffset: number;
   totalProgression?: number;
-  points?: readonly string[];
+  points?: Pick<readonly string[], "length" | "slice">;
 };
+
+const checkpointSize = 1024;
+
+export function indexTxtCodePoints(text: string) {
+  const checkpoints = [0];
+  let length = 0;
+  let units = 0;
+  for (const point of text) {
+    length++;
+    units += point.length;
+    if (length % checkpointSize === 0) checkpoints.push(units);
+  }
+  function codeUnitAt(offset: number) {
+    const bounded = Math.min(length, Math.max(0, offset));
+    const checkpoint = Math.floor(bounded / checkpointSize);
+    let unit = checkpoints[checkpoint]!;
+    for (let point = checkpoint * checkpointSize; point < bounded; point++) {
+      unit += text.codePointAt(unit)! > 0xffff ? 2 : 1;
+    }
+    return unit;
+  }
+  function codePointOffsetAt(offset: number) {
+    const bounded = Math.min(text.length, Math.max(0, offset));
+    let low = 0;
+    let high = checkpoints.length;
+    while (low + 1 < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (checkpoints[middle]! <= bounded) low = middle;
+      else high = middle;
+    }
+    let unit = checkpoints[low]!;
+    let point = low * checkpointSize;
+    while (unit < bounded) {
+      const next = unit + (text.codePointAt(unit)! > 0xffff ? 2 : 1);
+      if (next > bounded) break;
+      unit = next;
+      point++;
+    }
+    return point;
+  }
+  return {
+    length,
+    slice(start = 0, end = length) {
+      return Array.from(text.slice(codeUnitAt(start), codeUnitAt(end)));
+    },
+    codeUnitAt,
+    codePointOffsetAt,
+  };
+}
 
 export function createTxtLocator(input: CreateInput): TxtReadingLocationV1 {
   const points = input.points ?? [...input.chapterText];
@@ -28,12 +77,11 @@ export function createTxtLocator(input: CreateInput): TxtReadingLocationV1 {
   };
 }
 
-export function restoreTxtLocator(chapterText: string, locator: TxtReadingLocationV1) {
-  const points = [...chapterText];
+export function restoreTxtLocator(chapterText: string, locator: TxtReadingLocationV1, points = indexTxtCodePoints(chapterText)) {
   const { exact, prefix, suffix } = locator.text;
   const offset = Math.min(locator.primary.characterOffset, points.length);
   const exactLength = [...exact].length;
-  if (exact && points.slice(offset, offset + exactLength).join("") === exact) {
+  if (exact && chapterText.startsWith(exact, points.codeUnitAt(offset))) {
     return { status: "exact" as const, characterOffset: offset };
   }
   const target = locator.progression.resource * points.length;
@@ -42,7 +90,10 @@ export function restoreTxtLocator(chapterText: string, locator: TxtReadingLocati
   let best: { offset: number; distance: number; contextual: boolean } | undefined;
   // Matches arrive in document order, so each code point is counted at most once.
   for (let hit = exact ? chapterText.indexOf(exact) : -1; hit >= 0; hit = chapterText.indexOf(exact, hit + exact.length)) {
-    while (codeUnit < hit) codeUnit += points[characterOffset++].length;
+    while (codeUnit < hit) {
+      codeUnit += chapterText.codePointAt(codeUnit)! > 0xffff ? 2 : 1;
+      characterOffset++;
+    }
     if (codeUnit !== hit) continue;
     const contextual = chapterText.endsWith(prefix, hit) && chapterText.startsWith(suffix, hit + exact.length);
     if (!contextual && exactLength < 4) continue;
@@ -57,6 +108,38 @@ export function restoreTxtLocator(chapterText: string, locator: TxtReadingLocati
 }
 
 type ChapterText = { chapter: ChapterSummary; text: string };
+
+export function resolveTxtChapterLayout(
+  chapters: ChapterSummary[],
+  text: string,
+  locator: TxtReadingLocationV1,
+  sourceRevision: string,
+) {
+  const previousIndex = locator.sourceRevision === sourceRevision
+    ? chapters.findIndex(chapter => chapter.id === locator.primary.chapterId)
+    : -1;
+  if (previousIndex >= 0) {
+    // A retained ID identifies the original chapter start even when its end has moved.
+    let offset = locator.primary.characterOffset;
+    for (let index = previousIndex; index < chapters.length; index++) {
+      const chapter = chapters[index]!;
+      const chapterText = text.slice(chapter.startOffset, chapter.endOffset);
+      const points = indexTxtCodePoints(chapterText);
+      if (offset < points.length || (offset === points.length && (!locator.text.exact || index === chapters.length - 1))) {
+        const resource = offset / Math.max(1, points.length);
+        const location = createTxtLocator({
+          chapter, chapterText, sourceRevision, points, characterOffset: offset,
+          totalProgression: txtBookProgress(chapter, resource, text.length),
+        });
+        return { approximate: false, location: { ...location, ...(locator.endReached && { endReached: true as const }) } };
+      }
+      offset -= points.length;
+    }
+  }
+  return resolveTxtRevision(chapters.map(chapter => ({
+    chapter, text: text.slice(chapter.startOffset, chapter.endOffset),
+  })), locator, sourceRevision);
+}
 
 export function resolveTxtRevision(chapters: ChapterText[], locator: TxtReadingLocationV1, sourceRevision: string) {
   if (!chapters.length) throw new Error("Cannot reanchor a TXT location without chapters.");
@@ -86,7 +169,7 @@ export function resolveTxtRevision(chapters: ChapterText[], locator: TxtReadingL
       bestScore = score;
     }
   }
-  const points = [...selected.text];
+  const points = indexTxtCodePoints(selected.text);
   const characterOffset = [...selected.text.slice(0, offset)].length;
   return {
     approximate: ties !== 1 || (bestScore === 0 && [...exact].length < 4),

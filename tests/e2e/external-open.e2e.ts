@@ -35,6 +35,8 @@ test("cold TXT and warm EPUB arguments open in the same reader and preserve the 
     await expect.poll(() => application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
     expect(await readFile(txt, "utf8")).toBe(content);
     expect(await readFile(epub)).toEqual(originalEpub);
+    await window.reload();
+    await expect(window.getByRole("button", { name: "全部书籍", exact: true })).toBeVisible();
   } finally {
     await application.close().catch(() => undefined);
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

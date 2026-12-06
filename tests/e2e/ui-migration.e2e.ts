@@ -161,7 +161,7 @@ test('production library theme, settings, collections and responsive layouts', a
       await expect.poll(() => workspace.evaluate(el => el.scrollTop)).toBeGreaterThan(120);
       await expect(page.locator('.shelf-header')).toHaveCSS('background-color', 'rgb(16, 33, 58)');
       const after = (await filters.boundingBox())!;
-      expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+      expect(Math.abs(after.y - before.y), `Shelf filters at ${size.width}×${size.height}: ${before.y} → ${after.y}`).toBeLessThan(2);
       await expect(filters.getByRole('button', { name: '星标', exact: true })).toBeInViewport();
       await filters.getByRole('button', { name: '切换排序方向' }).click();
       await expect.poll(() => workspace.evaluate(el => el.scrollTop)).toBe(0);

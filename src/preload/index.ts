@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer as electronIpc, webUtils } from "electron";
+import { CompanionStateSchema } from "../shared/contracts.js";
 import type { IpcRenderer } from "electron";
 import type {
   FolderCollectionImportProgress,
@@ -19,6 +20,7 @@ import {
   ScanImportProgressSchema,
 } from "../shared/contracts.js";
 import { channels } from "../shared/ipc.js";
+import { formatFromFilename } from "../shared/book-formats.js";
 import { extrasChannels } from "../shared/reader-extras.js";
 import { ExternalOpenEventSchema } from "../shared/external-open.js";
 
@@ -46,6 +48,7 @@ export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "remove
       removePreset: name => ipc.invoke(extrasChannels.removePreset, { name }),
     },
     app: {
+      prepareStartupReveal: () => ipc.invoke(channels.appPrepareStartupReveal),
       getInfo: () => ipc.invoke(channels.appInfo),
       setWindowTitleBar: appearance => ipc.invoke(channels.appSetWindowTitleBar, appearance),
       onExternalOpen: listener => {
@@ -89,12 +92,18 @@ export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "remove
       relocate: (bookId) => ipc.invoke(channels.libraryRelocate, { bookId }),
       updateBook: (input) => ipc.invoke(channels.libraryUpdateBook, input),
       setReadingState: (input) => ipc.invoke(channels.librarySetReadingState, input),
+      setReadingStateBatch: input => ipc.invoke(channels.librarySetReadingStateBatch, input),
+      updateTagsBatch: input => ipc.invoke(channels.libraryUpdateTagsBatch, input),
+      chooseBookCover: bookId => ipc.invoke(channels.libraryChooseBookCover, { bookId }),
+      clearBookCover: bookId => ipc.invoke(channels.libraryClearBookCover, { bookId }),
+      listDuplicates: () => ipc.invoke(channels.libraryListDuplicates),
+      mergeDuplicates: input => ipc.invoke(channels.libraryMergeDuplicates, input),
       revealInFolder: (bookId) => ipc.invoke(channels.libraryRevealInFolder, { bookId }),
       importDroppedFiles: async (files) => {
         const paths = [...new Set(files.flatMap(file => {
           try {
             const path = webUtils.getPathForFile(file);
-            return /\.(txt|epub)$/i.test(path) ? [path] : [];
+            return formatFromFilename(path) ? [path] : [];
           } catch {
             return [];
           }
@@ -154,6 +163,22 @@ export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "remove
         ipc.invoke(channels.readerCloseSession, { bookId, sessionId, location }),
     },
     settings: {
+      getReadingAnalytics: request => ipc.invoke(channels.readingAnalytics, request),
+      exportReadingCard: bytes => ipc.invoke(channels.readingCardExport, bytes),
+      getCompanion: () => ipc.invoke(channels.companionGet),
+      setCompanion: value => ipc.invoke(channels.companionSet, value),
+      onCompanionChanged: listener => {
+        const receive = (_event: unknown, value: unknown) => {
+          const parsed = CompanionStateSchema.safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        };
+        ipc.on(channels.companionChanged, receive);
+        return () => ipc.removeListener(channels.companionChanged, receive);
+      },
+      getReducedMotion: () => ipc.invoke(channels.settingsReducedMotionGet),
+      setReducedMotion: value => ipc.invoke(channels.settingsReducedMotionSet, value),
+      getTxtPreferences: (bookId) => ipc.invoke(channels.settingsTxtGet, { bookId }),
+      saveTxtPreferences: (bookId, value) => ipc.invoke(channels.settingsTxtSave, { bookId, value }),
       getAppearance: () => ipc.invoke(channels.settingsGet),
       updateAppearance: (value: ReadingAppearance) => ipc.invoke(channels.settingsUpdate, value),
       getShortcuts: () => ipc.invoke(channels.settingsShortcutsGet),

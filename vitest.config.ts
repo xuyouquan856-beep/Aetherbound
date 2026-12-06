@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     setupFiles: ["./tests/setup-dialog.ts"],
+    include: ["tests/**/*.{test,spec}.{js,jsx,ts,tsx,mjs,mts,cjs,cts}"],
     // Keep the deterministic gate usable on Windows machines with a constrained
     // commit budget. Vitest's CPU-sized fork pool can exhaust the system commit
     // limit even when physical memory is still available.

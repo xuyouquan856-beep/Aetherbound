@@ -1,4 +1,5 @@
 import type { ReadingLocationV1 } from "../../../shared/contracts.js";
+import type { ReadingRecordColor } from "../../../shared/reading-records.js";
 
 export type ReaderSelection = {
   text: string;
@@ -18,5 +19,5 @@ export type ReaderMark = {
   id: string;
   location: ReadingLocationV1;
   endLocation?: ReadingLocationV1;
-  color: "cyan" | "yellow" | "pink";
+  color: ReadingRecordColor;
 };

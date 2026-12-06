@@ -69,6 +69,14 @@ describe("LibrarySearchService", () => {
     expect(svc.search("")).toEqual([]);
   });
 
+  it("filters either search path by the original book format", () => {
+    db.exec("INSERT INTO books(id,title,format,created_at,updated_at) VALUES ('legacy','三体 Kindle','azw3','now','now')");
+    svc.indexBook("legacy");
+    expect(svc.search("三体", 20, 0, "azw3").map(result => result.bookId)).toEqual(["legacy"]);
+    expect(svc.search("kindle", 20, 0, "azw3").map(result => result.bookId)).toEqual(["legacy"]);
+    expect(svc.search("kindle", 20, 0, "epub")).toEqual([]);
+  });
+
   it("respects limit parameter", () => {
     const results = svc.search("三体", 1);
     expect(results.length).toBeLessThanOrEqual(1);

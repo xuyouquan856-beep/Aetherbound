@@ -4,11 +4,16 @@ import type { CSSProperties, UIEvent } from "react";
 import { readingFontFamily, importedFontCss } from "../../../shared/reading-fonts.js";
 import { createWheelPagination } from "./wheel-pagination.js";
 import type { ChapterContent, ReadingAppearance, ReadingLocationV1, TxtReadingLocationV1 } from "../../../shared/contracts.js";
-import { txtBookProgress, createTxtLocator, restoreTxtLocator } from "../../../formats/txt/locator.js";
+import { txtBookProgress, createTxtLocator, indexTxtCodePoints, restoreTxtLocator } from "../../../formats/txt/locator.js";
 import type { ReaderMark, ReaderSearchResult, ReaderSelection } from "./reading-tools.js";
 import { rangeForTextOffsets, textOffsetInBlock } from "./txt-dom-range.js";
+import { createTxtCleanup, displayOffset, sourceOffset } from "../../../formats/txt/cleanup.js";
+import { ReadingRecordColorSchema, RecordPalette } from "../../../shared/reading-records.js";
 
 type TextBlock = { id: string; text: string; start: number; end: number };
+
+// Dimension properties round to CSS pixels while scroll offsets can be fractional.
+const scrollEdgeTolerance = 2;
 
 function countCodePoints(slice: string): number {
   let count = 0;
@@ -93,14 +98,19 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const overscrollRef = useRef(0);
   const wheelPagination = useRef(createWheelPagination());
-  const blocks = useMemo(() => splitBlocks(content.text), [content.text]);
+  const blocks = useMemo(() => {
+    const clean = createTxtCleanup(content.cleanup);
+    const original = splitBlocks(content.text);
+    const visible = original.map(block => ({ ...block, ...clean(block.text) })).filter(block => block.text.trim());
+    return visible.length ? visible : [{ ...original[0]!, text: "" }];
+  }, [content.text, content.cleanup]);
   const blocksById = useMemo(() => new Map(blocks.map(block => [block.id, block])), [blocks]);
   const paragraphs = useMemo(() => blocks.map((block, index) => (
     <p id={block.id} data-txt-block
       data-chapter-heading={index === 0 && isHeadingBlock(block.text, content.chapter.title) ? "true" : undefined}
       key={block.id}>{block.text}</p>
   )), [blocks, content.chapter.title]);
-  const points = useMemo(() => [...content.text], [content.text]);
+  const points = useMemo(() => indexTxtCodePoints(content.text), [content.text]);
   const paginated = appearance.txtFlow === "paginated";
   const width = useReaderWidth(scrollerRef);
   const columns = readerColumnCount(appearance.txtColumns ?? "single", width, appearance.fontSize);
@@ -160,8 +170,8 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
     const firstNode = scroller.querySelector<HTMLElement>(`#${first.id}`);
     const lastNode = scroller.querySelector<HTMLElement>(`#${last.id}`);
     if (!firstNode || !lastNode) return null;
-    const startOffset = Math.max(0, Math.min(first.end - first.start, start - first.start));
-    const endOffset = Math.max(0, Math.min(last.end - last.start, end - last.start));
+    const startOffset = displayOffset(first, Math.max(0, Math.min(first.end - first.start, start - first.start)));
+    const endOffset = displayOffset(last, Math.max(0, Math.min(last.end - last.start, end - last.start)), true);
     const startRange = rangeForTextOffsets(firstNode, startOffset, startOffset);
     const endRange = rangeForTextOffsets(lastNode, endOffset, endOffset);
     if (!startRange || !endRange) return null;
@@ -174,7 +184,7 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
   function paintMarks(marks: ReaderMark[]) {
     const highlights = (globalThis.CSS as (typeof CSS & { highlights?: Map<string, unknown> }) | undefined)?.highlights;
     if (!highlights || typeof Highlight === "undefined") return;
-    for (const color of ["cyan", "yellow", "pink"]) {
+    for (const color of ReadingRecordColorSchema.options) {
       const ranges = marks.filter((mark) => mark.color === color && mark.location.format === "txt"
         && mark.location.primary.chapterId === content.chapter.id).map((mark) => {
           if (mark.location.format !== "txt") return null;
@@ -190,14 +200,14 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
     const node = scrollerRef.current;
     if (!node) return;
     if (paginated) {
-      if (node.scrollLeft <= 1) {
+      if (node.scrollLeft <= scrollEdgeTolerance) {
         onBoundary(-1);
         return;
       }
       node.scrollLeft = Math.max(0, Math.round(node.scrollLeft / node.clientWidth - 1) * node.clientWidth);
       return;
     }
-    if (node.scrollTop <= 1) {
+    if (node.scrollTop <= scrollEdgeTolerance) {
       onBoundary(-1);
       return;
     }
@@ -209,7 +219,7 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
     if (!node) return;
     if (paginated) {
       const maximum = Math.max(0, node.scrollWidth - node.clientWidth);
-      if (node.scrollLeft >= maximum - 1) {
+      if (node.scrollLeft >= maximum - scrollEdgeTolerance) {
         if (content.chapter.index === chapterCount - 1) onLocation({ ...locator(points.length), endReached: true });
         onBoundary(1);
         return;
@@ -218,7 +228,7 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
       return;
     }
     const maximum = Math.max(0, node.scrollHeight - node.clientHeight);
-    if (node.scrollTop >= maximum - 1) {
+    if (node.scrollTop >= maximum - scrollEdgeTolerance) {
       if (content.chapter.index === chapterCount - 1) onLocation({ ...locator(points.length), endReached: true });
       onBoundary(1);
       return;
@@ -230,14 +240,14 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
     scrollPixels(pixels) {
       const node = scrollerRef.current;
       if (!node || paginated) return;
-      if (node.scrollTop >= node.scrollHeight - node.clientHeight - 1) stepNextPage();
+      if (node.scrollTop >= node.scrollHeight - node.clientHeight - scrollEdgeTolerance) stepNextPage();
       else node.scrollBy({ top: pixels, behavior: "smooth" });
     },
     previousPage: stepPreviousPage,
     nextPage: stepNextPage,
     navigateLocation(location) {
       if (location.format !== "txt" || location.primary.chapterId !== content.chapter.id) return;
-      const offset = restoreTxtLocator(content.text, location).characterOffset;
+      const offset = restoreTxtLocator(content.text, location, points).characterOffset;
       const scroller = scrollerRef.current;
       if (scroller) alignToLocation(scroller, offset);
       currentLocationRef.current = location;
@@ -252,8 +262,8 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
       for (const match of content.text.matchAll(expression)) {
         if (results.length >= 2000) break;
         const index = match.index;
-        const start = [...content.text.slice(0, index)].length;
-        const end = [...content.text.slice(0, index + match[0].length)].length;
+        const start = points.codePointOffsetAt(index);
+        const end = points.codePointOffsetAt(index + match[0].length);
         results.push({ id: `${content.chapter.id}:${start}`, text: content.text.slice(Math.max(0, index - 40), index + match[0].length + 40), location: locator(start), endLocation: locator(end) });
       }
       return results;
@@ -295,7 +305,7 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
       onLocation(start);
       return;
     }
-    alignToLocation(scroller, restoreTxtLocator(content.text, location).characterOffset);
+    alignToLocation(scroller, restoreTxtLocator(content.text, location, points).characterOffset);
   }, [appearance.firstLineIndent, appearance.fontFamily, appearance.systemFont, appearance.customFontId, appearance.cjkFont, appearance.cjkCustomFontId, appearance.fontWeight, appearance.textAlign, appearance.wordSpacing, appearance.fontSize, appearance.letterSpacing, appearance.lineHeight, appearance.measure, appearance.paragraphSpacing, paginated, columns, blocks, chapterCount, content.chapter, content.sourceRevision, content.text, initialEdge, onLocation, points]);
 
   useEffect(() => {
@@ -310,7 +320,7 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
       if (paginated) syncPageExtent(scroller);
       const location = currentLocationRef.current;
       if (location?.primary.chapterId !== content.chapter.id) return;
-      alignToLocation(scroller, restoreTxtLocator(content.text, location).characterOffset);
+      alignToLocation(scroller, restoreTxtLocator(content.text, location, points).characterOffset);
     });
     observer.observe(scroller);
     return () => observer.disconnect();
@@ -324,7 +334,7 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
       const location = currentLocationRef.current;
       if (!node || location?.primary.chapterId !== content.chapter.id) return;
       if (paginated) syncPageExtent(node);
-      alignToLocation(node, restoreTxtLocator(content.text, location).characterOffset);
+      alignToLocation(node, restoreTxtLocator(content.text, location, points).characterOffset);
       paintMarks(marksRef.current);
     };
     fonts.addEventListener("loadingdone", reflow);
@@ -335,7 +345,7 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
     paintMarks(marksRef.current);
     return () => {
       const highlights = (globalThis.CSS as (typeof CSS & { highlights?: Map<string, unknown> }) | undefined)?.highlights;
-      for (const color of ["cyan", "yellow", "pink"]) highlights?.delete(`reader-${color}`);
+      for (const color of ReadingRecordColorSchema.options) highlights?.delete(`reader-${color}`);
     };
   }, [content.chapter.id, blocks, appearance.fontFamily, appearance.systemFont, appearance.customFontId, appearance.cjkFont, appearance.cjkCustomFontId, appearance.fontWeight, appearance.textAlign, appearance.wordSpacing, appearance.fontSize]);
 
@@ -387,14 +397,14 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
       return;
     }
     const maximum = Math.max(0, node.scrollHeight - node.clientHeight);
-    if (event.deltaY > 0 && node.scrollTop >= maximum - 1) {
+    if (event.deltaY > 0 && node.scrollTop >= maximum - scrollEdgeTolerance) {
       overscrollRef.current = Math.max(0, overscrollRef.current) + event.deltaY;
       if (overscrollRef.current >= 110) {
         overscrollRef.current = 0;
         if (content.chapter.index === chapterCount - 1) onLocation({ ...locator(points.length), endReached: true });
         onBoundary(1);
       }
-    } else if (event.deltaY < 0 && node.scrollTop <= 1) {
+    } else if (event.deltaY < 0 && node.scrollTop <= scrollEdgeTolerance) {
       overscrollRef.current = Math.min(0, overscrollRef.current) + event.deltaY;
       if (overscrollRef.current <= -110) {
         overscrollRef.current = 0;
@@ -413,11 +423,12 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
     if (!article?.contains(range.startContainer) || !article.contains(range.endContainer)) return;
     const first = (range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer as Element : range.startContainer.parentElement)?.closest<HTMLElement>("[data-txt-block]");
     const last = (range.endContainer.nodeType === Node.ELEMENT_NODE ? range.endContainer as Element : range.endContainer.parentElement)?.closest<HTMLElement>("[data-txt-block]");
-    const firstBlock = blocks.find((block) => block.id === first?.id);
-    const lastBlock = blocks.find((block) => block.id === last?.id);
+    const firstBlock = first && blocksById.get(first.id);
+    const lastBlock = last && blocksById.get(last.id);
     if (!first || !last || !firstBlock || !lastBlock) return;
-    const start = firstBlock.start + textOffsetInBlock(first, range.startContainer, range.startOffset);
-    const end = lastBlock.start + textOffsetInBlock(last, range.endContainer, range.endOffset);
+    const start = firstBlock.start + sourceOffset(firstBlock, textOffsetInBlock(first, range.startContainer, range.startOffset));
+    const end = lastBlock.start + sourceOffset(lastBlock, textOffsetInBlock(last, range.endContainer, range.endOffset), true);
+    if (end <= start) return;
     const rectangle = range.getBoundingClientRect();
     onSelection?.({ text: selection.toString(), location: locator(start), endLocation: locator(end), rect: {
       x: rectangle.x, y: rectangle.y, width: rectangle.width, height: rectangle.height,
@@ -468,7 +479,7 @@ export const TxtRendition = forwardRef<TxtRenditionHandle, Props>(function TxtRe
       onKeyUp={handleSelection}
       onClick={handleClick}
     >
-      <style>{`::highlight(reader-cyan){background:rgba(68,207,218,.38)} ::highlight(reader-yellow){background:rgba(255,222,85,.46)} ::highlight(reader-pink){background:rgba(247,132,185,.4)}`}</style>
+      <style>{ReadingRecordColorSchema.options.map(color => `::highlight(reader-${color}){background:${RecordPalette[color].hex}66}`).join(" ")}</style>
       <style>{importedFontCss(appearance)}</style>
       <article className="txt-rendition" aria-label="正文" style={style}>
         {paragraphs}
@@ -511,13 +522,14 @@ function characterOffsetAtViewport(scroller: HTMLDivElement, blocks: TextBlock[]
     const paragraph = node?.parentElement?.closest<HTMLElement>("[data-txt-block]");
     const block = paragraph ? blocksById.get(paragraph.id) : undefined;
     if (node && block && first && node.nodeType === Node.TEXT_NODE) {
-      return block.start + countCodePoints(node.textContent?.slice(0, first.offset) ?? "");
+      return block.start + sourceOffset(block, countCodePoints(node.textContent?.slice(0, first.offset) ?? ""));
     }
-    for (const paragraph of article.querySelectorAll<HTMLElement>("[data-txt-block]")) {
-      if ([...paragraph.getClientRects()].some(rect => rect.right > startX && rect.left < scrollerRect.right)) {
-        return blocksById.get(paragraph.id)?.start ?? 0;
-      }
-    }
+    const firstVisible = firstBlockAfter(blocks, (block) => {
+      const element = scroller.ownerDocument.getElementById(block.id);
+      const rects = element?.getClientRects();
+      return (rects?.[rects.length - 1]?.right ?? -Infinity) > startX;
+    });
+    if (firstVisible) return firstVisible.start;
   }
   const x = articleRect ? articleRect.left + Math.min(24, Math.max(4, articleRect.width / 4)) : scrollerRect.left + 24;
   const y = scrollerRect.top + Math.min(96, Math.max(24, scroller.clientHeight * 0.22));
@@ -530,13 +542,24 @@ function characterOffsetAtViewport(scroller: HTMLDivElement, blocks: TextBlock[]
     const block = paragraph ? blocksById.get(paragraph.id) : undefined;
     if (block && caret.offsetNode.nodeType === Node.TEXT_NODE) {
       const codeUnits = caret.offsetNode.textContent?.slice(0, caret.offset) ?? "";
-      return Math.min(block.end, block.start + [...codeUnits].length);
+      return Math.min(block.end, block.start + sourceOffset(block, countCodePoints(codeUnits)));
     }
     if (block) return block.start;
   }
-  const visible = blocks.find((block) => {
-    const rectangle = scroller.querySelector<HTMLElement>(`#${block.id}`)?.getBoundingClientRect();
+  const visible = firstBlockAfter(blocks, (block) => {
+    const rectangle = scroller.ownerDocument.getElementById(block.id)?.getBoundingClientRect();
     return rectangle ? rectangle.bottom > scrollerRect.top + 32 : false;
   });
   return visible?.start ?? blocks[0]?.start ?? 0;
+}
+
+function firstBlockAfter(blocks: TextBlock[], matches: (block: TextBlock) => boolean) {
+  let low = 0;
+  let high = blocks.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (matches(blocks[middle]!)) high = middle;
+    else low = middle + 1;
+  }
+  return blocks[low];
 }

@@ -62,6 +62,18 @@ describe("controlled publication protocol", () => {
     expect(await missing.text()).not.toContain(root);
   });
 
+  it("serves a custom cover only for its opaque book and cover identities", async () => {
+    const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const resolveImage = (bookId: string, coverId: string) => bookId === "book-1" && coverId === "cover-1" ? image : null;
+    const request = (key: string) => new Request(`reader-resource://publication/book-1/${key}/custom-cover`);
+    const response = await createPublicationResponse(request("cover-1"), () => null, resolveImage);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("content-security-policy")).toContain("script-src 'none'");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(image);
+    expect((await createPublicationResponse(request("stale"), () => null, resolveImage)).status).toBe(404);
+  });
+
   it("allows covers to be cached, because a revision's cover never changes", async () => {
     const root = await mkdtemp(join(tmpdir(), "reader-cover-cache-"));
     cleanup.push(root);

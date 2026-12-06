@@ -6,7 +6,7 @@ import { OriginalRecycleJournal } from "../../src/backend/library/recycle-origin
 import { LibraryService } from "../../src/backend/library/library-service.js";
 import { openDatabase } from "../../src/backend/storage/database.js";
 
-test("removing a book deletes its original only when the user checks that option", async () => {
+test("remembers whether to recycle originals when removing books from the shelf", async () => {
   const executablePath = process.env.READER_E2E_EXECUTABLE;
   const dataRoot = await mkdtemp(join(tmpdir(), "reader-remove-data-"));
   const filesRoot = await mkdtemp(join(tmpdir(), "reader-remove-files-"));
@@ -44,18 +44,24 @@ test("removing a book deletes its original only when the user checks that option
     await page.getByRole("button", { name: "编辑书架" }).click();
     await page.getByRole("button", { name: "选择《第一本》" }).click();
     await page.getByRole("button", { name: "移出书架" }).click();
-    await page.getByRole("checkbox", { name: /同时删除原始文件/ }).check();
-    await page.getByRole("button", { name: "确认移出" }).click();
+    const removal = page.getByRole("dialog", { name: "确认移出书架" });
+    const deleteOriginal = removal.getByRole("checkbox", { name: /同时删除原始文件/ });
+    await expect(deleteOriginal).not.toBeChecked();
+    await deleteOriginal.check();
+    await removal.getByRole("button", { name: "确认移出" }).click();
     await expect(page.getByRole("button", { name: "编辑书架" })).toBeVisible();
     await expect(page.getByRole("button", { name: "打开《第一本》" })).toHaveCount(0);
     await expect.poll(async () => stat(`${first}.recycled`).then(() => true, () => false)).toBe(true);
     await expect.poll(async () => stat(first).then(() => true, () => false)).toBe(false);
 
-    await page.getByRole("button", { name: "编辑书架" }).click();
-    await page.getByRole("button", { name: "选择《第二本》" }).click();
-    await page.getByRole("button", { name: "移出书架" }).click();
-    await expect(page.getByRole("checkbox", { name: /同时删除原始文件/ })).not.toBeChecked();
-    await page.getByRole("button", { name: "确认移出" }).click();
+    await page.reload();
+    await page.getByRole("button", { name: "全部书籍" }).first().click();
+    await page.getByRole("button", { name: "管理《第二本》" }).click();
+    await page.getByRole("button", { name: "从书架移出本书" }).click();
+    await expect(removal.getByRole("button", { name: "取消", exact: true })).toBeFocused();
+    await expect(deleteOriginal).toBeChecked();
+    await deleteOriginal.uncheck();
+    await removal.getByRole("button", { name: "确认移出" }).click();
     await expect(page.getByRole("button", { name: "打开《第二本》" })).toHaveCount(0);
     expect((await stat(second)).isFile()).toBe(true);
   } finally {

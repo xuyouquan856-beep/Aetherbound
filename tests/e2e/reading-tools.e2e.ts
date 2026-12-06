@@ -68,7 +68,7 @@ test("EPUB selection CFI, visible mark, search, and navigation work in the runne
       send({ command: "search", query: "稳定正文文本", requestId: 49 });
       const result = await pending;
       const first = result.results[0];
-      send({ command: "setMarks", marks: [{ id: "mark-1", location: first.location, color: "yellow" }] });
+      send({ command: "setMarks", marks: [{ id: "mark-1", location: first.location, color: "green" }] });
       send({ command: "navigateLocation", location: first.location });
       return { count: result.results.length, cfi: first.location.primary.engineLocator.value };
     });
@@ -76,7 +76,7 @@ test("EPUB selection CFI, visible mark, search, and navigation work in the runne
     expect(wire.cfi).toMatch(/^epubcfi\(/);
     await expect.poll(() => runner.locator("html").evaluate(() => {
       const view = document.querySelector("foliate-view") as HTMLElement & { renderer: { getContents(): Array<{ overlayer?: { element: Element } }> } };
-      return view.renderer.getContents().some((entry) => !!entry.overlayer?.element.querySelector("rect"));
+      return view.renderer.getContents().some((entry) => !!entry.overlayer?.element.querySelector('g[fill="#70cf8b"] rect'));
     })).toBe(true);
   } finally {
     await application.close().catch(() => undefined);
@@ -162,9 +162,12 @@ test("reading records survive a restart and quotes remain after the book is remo
     await expect.poll(() => page.evaluate(() => (CSS as any).highlights.get("reader-cyan")?.size)).toBe(1);
     await selectText();
     await page.getByRole("button", { name: "笔记", exact: true }).click();
-    await page.getByRole("form", { name: "写想法" }).getByRole("textbox").fill("重启之后仍然保留的感想");
-    await page.getByRole("form", { name: "写想法" }).getByRole("button", { name: "保存", exact: true }).click();
-    await expect(page.getByRole("form", { name: "写想法" })).not.toBeVisible();
+    const thought = page.getByRole("form", { name: "写想法" });
+    await thought.getByRole("textbox", { name: "我的想法" }).fill("重启之后仍然保留的感想");
+    await thought.getByRole("textbox", { name: "标签（用逗号分隔）" }).fill("伏笔, 星辰");
+    await thought.getByRole("button", { name: "淡紫标记" }).click();
+    await thought.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(thought).not.toBeVisible();
     await page.getByRole("button", { name: "阅读工具", exact: true }).click();
     await navigationTab(page,"书签");
     await page.getByRole("button", { name: "留住当前位置" }).click();
@@ -189,8 +192,10 @@ test("reading records survive a restart and quotes remain after the book is remo
     await expect(page.getByTestId("reading-scroller")).toBeVisible();
     const restored = await page.evaluate(() => window.readerApi.records!.list());
     expect(restored.map(r => r.id).sort()).toEqual(original.map(r => r.id).sort());
-    expect(restored.find(r => r.kind === "note")?.note).toBe("重启之后仍然保留的感想");
-    await expect.poll(() => page.evaluate(() => (CSS as any).highlights.get("reader-cyan")?.size)).toBe(1);
+    expect(restored.find(r => r.kind === "note")).toMatchObject({
+      note: "重启之后仍然保留的感想", color: "purple", tags: ["伏笔", "星辰"],
+    });
+    await expect.poll(() => page.evaluate(() => (CSS as any).highlights.get("reader-purple")?.size)).toBe(1);
     const bookId = original[0].bookId!;
     await page.getByRole("button", { name: "阅读工具", exact: true }).click();
     await page.getByRole("button", { name: "书库", exact: true }).click();

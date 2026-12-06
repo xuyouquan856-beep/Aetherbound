@@ -7,8 +7,8 @@ export type AdapterErrorCode =
   | "CANCELLED";
 
 export class EpubPolicyError extends Error {
-  constructor(public readonly code: AdapterErrorCode, message: string) {
-    super(message);
+  constructor(public readonly code: AdapterErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "EpubPolicyError";
   }
 }

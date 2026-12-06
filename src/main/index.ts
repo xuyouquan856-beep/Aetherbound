@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, protocol, session } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, Menu, protocol, session } from "electron";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { extname, join } from "node:path";
@@ -17,6 +17,7 @@ import { ExternalOpenQueue, openExternalTarget, parseExternalOpenArguments } fro
 import { setWindowTitleBar } from "./window-title-bar.js";
 import { installWindowZoom } from "./window-zoom.js";
 import { showOriginalRecovery } from "./trash/original-recovery-notice.js";
+import { CompanionWindow } from "./companion-window.js";
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "reader-app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -25,6 +26,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let services: ReturnType<typeof createServices> | undefined;
+let companion: CompanionWindow | undefined;
 let shutdownStarted = false;
 let shutdownComplete = false;
 let quitWhenMainCloses = false;
@@ -70,6 +72,7 @@ function createWindow() {
     }
   });
   mainWindow = window;
+  companion?.attach(window);
   window.webContents.on("did-start-navigation", details => {
     if (mainWindow === window && details.isMainFrame && !details.isSameDocument) {
       externalOpens.detach();
@@ -121,7 +124,9 @@ function createWindow() {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.once("ready-to-show", () => window.show());
-  void window.loadURL(applicationUrl);
+  const externalStartup = startupExternalTargets.length > 0 && !hasCreatedWindow;
+  hasCreatedWindow = true;
+  void window.loadURL(externalStartup ? `${applicationUrl}#external-startup` : applicationUrl);
 }
 
 function getTrustedDevelopmentUrl() {
@@ -169,6 +174,7 @@ async function startApplication() {
     request,
     (bookId, sourceRevision, resource) =>
       services?.library.getPreparedPublicationPath(bookId, sourceRevision, resource) ?? null,
+    (bookId, coverId) => services?.library.getCustomCover(bookId, coverId) ?? null,
   ));
   const devUrl = getTrustedDevelopmentUrl();
   session.defaultSession.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, (details, callback) => {
@@ -180,6 +186,7 @@ async function startApplication() {
     else await services.library.importTxt(process.env.READER_E2E_IMPORT_PATH);
   }
   services.preparations.start();
+  companion = new CompanionWindow(services.settings);
   registerIpc(services, sender => {
     if (mainWindow?.webContents !== sender) return;
     externalOpens.attach(event => {
@@ -187,7 +194,7 @@ async function startApplication() {
       sender.send(channels.appExternalOpen, event);
       return true;
     });
-  });
+  }, companion);
   createWindow();
   void showOriginalRecovery(originalRecoveries).catch(() => undefined);
   // One-time upgrade for libraries prepared before cover thumbnails existed.
@@ -245,10 +252,12 @@ try {
   profileError = { cause };
 }
 const startupArgs = process.argv.slice(process.defaultApp ? 2 : 1);
+const startupExternalTargets = parseExternalOpenArguments(startupArgs);
+let hasCreatedWindow = false;
 if (!app.requestSingleInstanceLock({ externalOpenArgs: startupArgs })) {
   app.quit();
 } else {
-  externalOpens.enqueue(parseExternalOpenArguments(startupArgs));
+  externalOpens.enqueue(startupExternalTargets);
   app.on("second-instance", (_event, commandLine, _workingDirectory, additionalData) => {
     const forwarded = (additionalData as { externalOpenArgs?: unknown } | null)?.externalOpenArgs;
     const args = Array.isArray(forwarded) ? forwarded : commandLine.slice(process.defaultApp ? 2 : 1);
@@ -270,6 +279,8 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
+app.on("will-quit", () => { if (app.isReady()) globalShortcut.unregisterAll(); });
+
 app.on("before-quit", (event) => {
   if (shutdownComplete || !services) return;
   event.preventDefault();
@@ -281,7 +292,9 @@ app.on("before-quit", (event) => {
   if (shutdownStarted) return;
   shutdownStarted = true;
   const activeServices = services;
-  void Promise.allSettled([externalOpens.stop(), activeServices.preparations.stop()]).finally(() => {
+  void Promise.allSettled([
+    externalOpens.stop(), activeServices.preparations.stop(), activeServices.textIndexer.stop(),
+  ]).finally(() => {
     activeServices.db.close();
     services = undefined;
     shutdownComplete = true;

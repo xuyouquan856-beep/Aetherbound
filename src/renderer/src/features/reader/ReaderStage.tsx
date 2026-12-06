@@ -5,6 +5,9 @@ type Props = {
   phase: ReaderPhase | "library";
   library: ReactNode;
   reader: ReactNode;
+  reducedMotion?: boolean;
+  externalStartup?: boolean;
+  warmPaper?: boolean;
   onPresented(): void;
 };
 
@@ -12,6 +15,9 @@ export function ReaderStage({
   phase,
   library,
   reader,
+  reducedMotion = false,
+  externalStartup = false,
+  warmPaper = false,
   onPresented,
 }: Props) {
   const presentedRef = useRef(false);
@@ -24,18 +30,20 @@ export function ReaderStage({
       presentedRef.current = false;
       return;
     }
-    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    if (!reducedMotion && !document.documentElement.dataset.readerTransition
+        && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const frame = requestAnimationFrame(() => {
       if (presentedRef.current) return;
       presentedRef.current = true;
       callbackRef.current();
     });
     return () => cancelAnimationFrame(frame);
-  }, [phase]);
+  }, [phase, reducedMotion]);
 
   function handleReaderTransitionEnd(event: TransitionEvent<HTMLDivElement>) {
     if (
       phase !== "presenting"
+      || event.target !== event.currentTarget
       || event.propertyName !== "opacity"
       || presentedRef.current
     ) return;
@@ -44,12 +52,12 @@ export function ReaderStage({
   }
 
   return (
-    <div className="reader-transition-stage" data-reader-phase={phase}>
+    <div className="reader-transition-stage" data-reader-phase={phase} data-external-startup={externalStartup || undefined} data-warm-paper={warmPaper || undefined}>
       <div
         className="reader-transition-layer reader-transition-layer--library"
         data-testid="reader-transition-library"
-        aria-hidden={readerVisible}
-        inert={readerVisible}
+        aria-hidden={readerVisible || externalStartup}
+        inert={readerVisible || externalStartup}
       >
         {library}
       </div>

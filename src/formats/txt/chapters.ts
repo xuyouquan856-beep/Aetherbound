@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ChapterSummary } from "../../shared/contracts.js";
+import type { TxtChapterRule } from "../../shared/txt-chapter-rule.js";
 
 export type ParsedTxtDocument = {
   title: string;
@@ -11,13 +12,17 @@ export type ParsedTxtDocument = {
 const HEADING = /^[ \t\u3000]*(?:#{1,6}[ \t\u3000]*)?(?:(\u7b2c([0-9\uff10-\uff19\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u96f6\u3007\u4e24]+)([\u8bdd\u7ae0\u8282\u5377\u56de]))([^\r\n]{0,80})|(Chapter[ \t]+\d+)([^\r\n]{0,80})|((?:序章|楔子|引子|序言|终章|尾声|后记|番外)(?:[ \t\u3000：:][^\r\n]{0,40})?))[ \t\u3000]*$/gim;
 
 type Candidate = { title: string; marker: string; startOffset: number };
+export type TxtHeading = Pick<Candidate, "title" | "startOffset">;
+
+const traditionalHeading = /^[ \t\u3000]*(?:#{1,6}[ \t\u3000]*)?第[0-9０-９一二三四五六七八九十百千萬万零〇兩两]+[話節卷章回][^\r\n]{0,80}$/gm;
+const numberedHeading = /^[ \t\u3000]*[0-9０-９]{1,6}(?:、|．|\.(?=[ \t\u3000]))[^\r\n]{1,80}$/gm;
 
 function stableChapterId(revision: string, title: string, start: number) {
   const hash = createHash("sha256").update(`${revision}\0${title.normalize("NFKC")}\0${start}`).digest("hex").slice(0, 16);
   return `txt-${hash}`;
 }
 
-function metadata(text: string, fallbackTitle?: string) {
+export function readTxtMetadata(text: string, fallbackTitle?: string) {
   const lines: string[] = [];
   for (const [raw] of text.matchAll(/[^\r\n]+/g)) {
     const line = raw.trim();
@@ -26,7 +31,7 @@ function metadata(text: string, fallbackTitle?: string) {
   }
   const firstLine = lines[0]?.replace(/^#+\s*/, "").trim() || "";
   const authorLine = lines.find(
-    (line) => /^(?:作者|著|Author)\s*[：:]/i.test(line) || /^[^\[]+?\s*\[(?:https?:)?\/\//i.test(line),
+    (line) => line.length <= 1024 && (/^(?:作者|著|Author)\s*[：:]/i.test(line) || /^[^\[]+?\s*\[(?:https?:)?\/\//i.test(line)),
   );
   const authorMatch = authorLine?.match(/^(?:作者|著|Author)\s*[：:]\s*([^\r\n\[]+)/i)
     ?? authorLine?.match(/^([^\[]+?)\s*\[(?:https?:)?\/\//i);
@@ -64,9 +69,22 @@ function keepDominantHeadingKind(candidates: Candidate[]) {
   return candidates.filter((candidate) => candidate.marker === "special" || counts.get(candidate.marker) === maximum);
 }
 
-export function parseTxtDocument(text: string, sourceRevision: string, fallbackTitle?: string): ParsedTxtDocument {
-  const info = metadata(text, fallbackTitle);
-  const candidates = keepDominantHeadingKind(findCandidates(text));
+export function parseTxtDocument(
+  text: string,
+  sourceRevision: string,
+  fallbackTitle?: string,
+  options?: { preset: TxtChapterRule["preset"]; headings?: TxtHeading[] },
+): ParsedTxtDocument {
+  const info = readTxtMetadata(text, fallbackTitle);
+  const pattern = options?.preset === "traditional" ? traditionalHeading
+    : options?.preset === "numbered" ? numberedHeading : undefined;
+  const presetHeadings = pattern ? Array.from(text.matchAll(pattern), (match) => ({
+    title: match[0].trim().replace(/^#{1,6}[ \t\u3000]*/, ""),
+    startOffset: match.index,
+  })) : [];
+  const candidates = options?.headings && options.headings.length >= 2 ? options.headings
+    : presetHeadings.length >= 2 ? presetHeadings
+    : keepDominantHeadingKind(findCandidates(text));
   if (candidates.length < 2) {
     return {
       ...info,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTxtLocator, restoreTxtLocator } from "../../src/formats/txt/locator.js";
+import { createTxtLocator, indexTxtCodePoints, restoreTxtLocator } from "../../src/formats/txt/locator.js";
 
 describe("TXT ReadingLocation v1", () => {
   const chapter = { id: "c1", title: "第一章", index: 0, startOffset: 0, endOffset: 30 };
@@ -33,4 +33,17 @@ describe("TXT ReadingLocation v1", () => {
     expect(restored).toEqual({ status: "quote", characterOffset: 150_001 });
     expect(performance.now() - start).toBeLessThan(1_000);
   }, 20_000);
+
+  it("locates text near the end of a 10 MB chapter with supplementary characters", () => {
+    const repeats = 2_000_000;
+    const text = "風😀".repeat(repeats) + "目标段落";
+    const points = indexTxtCodePoints(text);
+    const characterOffset = repeats * 2;
+    const locator = createTxtLocator({ sourceRevision: "r1", chapter, chapterText: text, characterOffset, points });
+    expect(locator.text.exact).toBe("目标段落");
+    expect(points.codeUnitAt(characterOffset)).toBe(repeats * 3);
+    expect(points.codePointOffsetAt(repeats * 3)).toBe(characterOffset);
+    expect(points.codePointOffsetAt(repeats * 3 - 1)).toBe(characterOffset - 1);
+    expect(restoreTxtLocator(text, locator, points)).toMatchObject({ status: "exact", characterOffset });
+  });
 });

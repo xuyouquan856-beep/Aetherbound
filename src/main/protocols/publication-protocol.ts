@@ -7,6 +7,8 @@ import { MAX_EPUB_COVER_BYTES, detectRasterCoverMediaType } from "../../formats/
 
 export type PublicationResource = "book" | "cover" | "cover-thumb";
 export type PublicationResolver = (bookId: string, sourceRevision: string, resource: PublicationResource) => string | null;
+type PublicationRequestResource = PublicationResource | "custom-cover";
+type CustomCoverResolver = (bookId: string, coverId: string) => Uint8Array | null;
 
 /**
  * Served file names. The downscaled cover is `cover-thumb-v2`; older names are not
@@ -14,10 +16,11 @@ export type PublicationResolver = (bookId: string, sourceRevision: string, resou
  * COVER_RESOURCE_FILE_NAMES in src/shared/contracts.ts — a mismatch there rejects
  * the entire book list, so both derive from that constant.
  */
-const RESOURCE_BY_FILE_NAME: Record<string, PublicationResource> = {
+const RESOURCE_BY_FILE_NAME: Record<string, PublicationRequestResource> = {
   "book.epub": "book",
   [COVER_RESOURCE_FILE_NAMES[0]]: "cover",
   [COVER_RESOURCE_FILE_NAMES[1]]: "cover-thumb",
+  [COVER_RESOURCE_FILE_NAMES[2]]: "custom-cover",
 };
 
 export function parsePublicationRequest(input: string) {
@@ -36,7 +39,7 @@ export function parsePublicationRequest(input: string) {
 
 const PUBLICATION_CSP = "default-src 'none'; script-src 'none'; connect-src 'none'; img-src reader-resource: data:; style-src reader-resource: 'unsafe-inline'; font-src reader-resource: data:; object-src 'none'; child-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
 
-function publicationHeaders(resource: PublicationResource) {
+function publicationHeaders(resource: PublicationRequestResource) {
   // Publication bytes are keyed by an immutable (bookId, sourceRevision) identity,
   // so every non-book response can be cached for the life of that revision. Without
   // this, Chromium re-fetched and re-decoded every cover on each visit, which is what
@@ -61,9 +64,17 @@ export async function isPublicationResourceAllowed(path: string, resource: Publi
   }
 }
 
-export async function createPublicationResponse(request: Request, resolve: PublicationResolver) {
+export async function createPublicationResponse(request: Request, resolve: PublicationResolver, resolveCustomCover?: CustomCoverResolver) {
   try {
     const identity = parsePublicationRequest(request.url);
+    if (identity.resource === "custom-cover") {
+      const cover = resolveCustomCover?.(identity.bookId, identity.sourceRevision);
+      const mediaType = cover && cover.byteLength <= MAX_EPUB_COVER_BYTES ? detectRasterCoverMediaType(cover) : null;
+      if (!cover || !mediaType) return new Response("Publication not found", { status: 404 });
+      return new Response(new Uint8Array(cover), { headers: {
+        "Content-Type": mediaType, ...publicationHeaders(identity.resource),
+      } });
+    }
     const path = resolve(identity.bookId, identity.sourceRevision, identity.resource);
     if (!path) return new Response("Publication not found", { status: 404 });
     if (!await isPublicationResourceAllowed(path, identity.resource)) {

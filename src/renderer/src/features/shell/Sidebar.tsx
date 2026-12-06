@@ -1,4 +1,4 @@
-import { Books, FolderSimple, GearSix, House, MagnifyingGlass, Scan, Stack } from "@phosphor-icons/react";
+import { Books, ChartBar, FolderSimple, GearSix, House, MagnifyingGlass, Scan, Stack } from "@phosphor-icons/react";
 import { ButterflyMark } from "./ButterflyMark.js";
 import type { AppPage } from "./AppShell.js";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -98,6 +98,10 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
         <button className={`app-sidebar__item ${page === "search" ? "app-sidebar__item--active" : ""}`} type="button"
           title="全库搜索" aria-label="全库搜索" aria-current={page === "search" ? "page" : undefined} onClick={() => onNavigate("search")}>
           <MagnifyingGlass size={20} weight={page === "search" ? "bold" : "regular"} aria-hidden="true" /><span>全库搜索</span>
+        </button>
+        <button className="app-sidebar__item" type="button" title="阅读统计" aria-label="阅读统计"
+          aria-current={page === "statistics" ? "page" : undefined} onClick={() => onNavigate("statistics")}>
+          <ChartBar size={20} weight={page === "statistics" ? "fill" : "regular"} aria-hidden="true" /><span>阅读统计</span>
         </button>
       </nav>
       <div className="app-sidebar__poem" aria-hidden="true">

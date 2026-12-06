@@ -126,12 +126,12 @@ export function useReaderWorkspace(options: Options) {
     if (alive.current) setRecords(previous => [saved, ...previous.filter(r => r.id !== saved.id)]);
   }, []);
   const clearSelection = useCallback(() => { ref.current.clearSelection(); setSelection(null); }, []);
-  const saveSelection = useCallback(async (kind: "quote" | "highlight" | "note", note = "", color: ReadingRecord["color"] = "cyan", source = selection) => {
+  const saveSelection = useCallback(async (kind: "quote" | "highlight" | "note", note = "", color: ReadingRecord["color"] = "cyan", source = selection, tags?: string[]) => {
     if (!source?.text.trim()) return false;
     const { book } = ref.current;
     const longQuote = kind === "quote" && source.text.length > 220;
     const ok = await transact(() => save({ kind, bookId: book.id, bookTitle: book.title, author: book.author,
-      text: source.text, note, color, location: source.location, endLocation: source.endLocation,
+      text: source.text, note, color, ...(tags && { tags }), location: source.location, endLocation: source.endLocation,
       enabled: kind === "quote" && !longQuote, pinned: false }), longQuote ? "已收藏全文；在语句库填写首页节选后可加入轮换" : kind === "quote" ? "已收藏到语句库" : kind === "note" ? "笔记已保存" : "已添加高亮");
     if (ok) clearSelection();
     return ok;

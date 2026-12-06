@@ -820,7 +820,7 @@ for (const format of ["txt", "epub"] as const)
         await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setSize(size[0]!, size[1]!), [width!, height!]);
         // Windows rounds the invisible resize frame at fractional display scales.
         await expect.poll(() => app.evaluate(({ BrowserWindow }, size) => { const bounds = BrowserWindow.getAllWindows()[0]!.getContentBounds(); return Math.max(Math.abs(bounds.width - size[0]!), Math.abs(bounds.height - size[1]!)); }, [width!, height!])).toBeLessThanOrEqual(3);
-        await expect.poll(async () => Math.abs(await page.evaluate(() => innerWidth) - width!)).toBeLessThanOrEqual(3);
+        await expect.poll(() => page.evaluate(expected => Math.abs(innerWidth - expected), width!)).toBeLessThanOrEqual(3);
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
         const toolbar = page.getByRole("navigation", { name: "阅读工具栏" });
         for (const button of await toolbar.getByRole("button").all()) await expect(button).toBeInViewport();
@@ -873,7 +873,7 @@ for (const format of ["txt", "epub"] as const)
         win.webContents.sendInputEvent({ type: "keyDown", keyCode: "0", modifiers: ["control"] });
         win.setSize(480, 360);
       });
-      await expect.poll(async () => Math.abs(await page.evaluate(() => innerWidth) - 480)).toBeLessThanOrEqual(3);
+      await expect.poll(() => page.evaluate(() => Math.abs(innerWidth - 480))).toBeLessThanOrEqual(3);
       await page.getByRole("button", { name: "阅读导航", exact: true }).click();
       const navigation = page.getByRole("complementary", { name: "阅读导航", exact: true });
       await expect.poll(() => navigation.evaluate(element => { const rect = element.getBoundingClientRect(); return rect.left >= -1 && rect.right <= innerWidth + 1; })).toBe(true);

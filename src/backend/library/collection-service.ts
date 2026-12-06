@@ -128,6 +128,13 @@ export class CollectionService {
     ).run(seriesId, bookId);
   }
 
+  lockBookInSeries(seriesId: string, bookId: string): void {
+    this.db.prepare(`INSERT INTO series_books(series_id, book_id, confidence, source, manual_lock)
+      VALUES (?, ?, 1, 'manual', 1)
+      ON CONFLICT(series_id, book_id) DO UPDATE SET confidence=1, source='manual', manual_lock=1`)
+      .run(seriesId, bookId);
+  }
+
   reorderBooks(seriesId: string, bookIds: string[]): void {
     const stmt = this.db.prepare(
       "UPDATE series_books SET volume_index = ? WHERE series_id = ? AND book_id = ?"

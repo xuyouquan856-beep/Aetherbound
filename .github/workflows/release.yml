@@ -93,10 +93,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --json id > /dev/null 2>&1; then
-            echo "Release already exists for $GITHUB_REF_NAME"
-            exit 0
-          fi
           args=(--draft --verify-tag --generate-notes)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" release-assets/* "${args[@]}"

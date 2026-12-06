@@ -22,7 +22,7 @@ export const libraryTitleBarOverlay = { color: "#10213a", symbolColor: "#c7ecff"
 export const libraryTitleBarLogoColor = "#b8def5";
 
 export function readerCanvasColor(format: ReaderTitleBarAppearance["format"], theme: ReadingAppearance["theme"]) {
-  return readerCanvasColors[format][theme];
+  return readerCanvasColors[format === "txt" ? "txt" : "epub"][theme];
 }
 
 export function readerDimmingOpacity(brightness: number) {

@@ -1,8 +1,19 @@
 import { z } from "zod";
 import { ReadingLocationSchema } from "./contracts.js";
+import { TagSchema, TagsSchema } from "./tags.js";
+export { parseTagsInput as parseRecordTagsInput } from "./tags.js";
 
 export const ReadingRecordKindSchema = z.enum(["bookmark", "highlight", "note", "quote"]);
-export const ReadingRecordColorSchema = z.enum(["cyan", "yellow", "pink"]);
+export const ReadingRecordColorSchema = z.enum(["cyan", "yellow", "pink", "green", "purple"]);
+export type ReadingRecordColor = z.infer<typeof ReadingRecordColorSchema>;
+export const RecordPalette: Record<ReadingRecordColor, { label: string; hex: string }> = {
+  cyan: { label: "冰蓝", hex: "#44cfda" },
+  yellow: { label: "浅金", hex: "#ffde55" },
+  pink: { label: "樱粉", hex: "#f784b9" },
+  green: { label: "青绿", hex: "#70cf8b" },
+  purple: { label: "淡紫", hex: "#a78be8" },
+};
+
 
 export const SaveReadingRecordSchema = z.object({
   id: z.string().uuid().optional(),
@@ -19,6 +30,7 @@ export const SaveReadingRecordSchema = z.object({
   }, "Expected an HTTP(S) URL or empty string").optional(),
   note: z.string().max(100_000),
   color: ReadingRecordColorSchema,
+  tags: TagsSchema.optional(),
   location: ReadingLocationSchema.nullable(),
   endLocation: ReadingLocationSchema.nullable().optional(),
   enabled: z.boolean(),
@@ -43,6 +55,8 @@ export function compareAnnotationVersions(a: Pick<ReadingRecord,"id"|"note"|"upd
 const RecordFilterSchema = z.object({
   bookId: z.string().min(1).max(128).optional(),
   kind: ReadingRecordKindSchema.optional(),
+  color: ReadingRecordColorSchema.optional(),
+  tag: TagSchema.optional(),
 }).strict();
 export const ListReadingRecordsSchema = z.union([RecordFilterSchema, z.object({
   bookId: z.string().min(1).max(128),

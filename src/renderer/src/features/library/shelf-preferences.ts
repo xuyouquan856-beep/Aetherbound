@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { BookFormats, PublicationFormats } from "../../../../shared/book-formats.js";
 
 /**
  * Shelf display preferences (display mode, sort order, filter).
@@ -23,13 +24,13 @@ export type BookDisplayMode = (typeof BookDisplayModeValues)[number];
 export const LibrarySortValues = ["added-desc", "last-read-desc", "title", "author", "progress-desc"] as const;
 export type LibrarySort = (typeof LibrarySortValues)[number];
 
-export const LibraryFilterValues = ["all", "unread", "reading", "finished", "epub", "txt"] as const;
+export const LibraryFilterValues = ["all", "unread", "reading", "finished", ...PublicationFormats, "txt"] as const;
 export type LibraryFilter = (typeof LibraryFilterValues)[number];
 
 export const LibrarySortDirectionValues = ["default", "reverse"] as const;
 export type LibrarySortDirection = (typeof LibrarySortDirectionValues)[number];
 
-export const LibraryFormatFilterValues = ["all", "epub", "txt"] as const;
+export const LibraryFormatFilterValues = ["all", ...BookFormats] as const;
 export type LibraryFormatFilter = (typeof LibraryFormatFilterValues)[number];
 
 export const ShelfPreferenceDefaults = {
@@ -49,6 +50,7 @@ const STORAGE_KEYS = {
   sortDirection: "aetherbound.shelf.sortDirection",
   formatFilter: "aetherbound.shelf.formatFilter",
   pinnedOnly: "aetherbound.shelf.pinnedOnly",
+  deleteOriginal: "aetherbound.shelf.deleteOriginal",
 } as const;
 
 type ShelfPreferenceKey = keyof typeof STORAGE_KEYS;
@@ -68,6 +70,14 @@ function writeStored(key: ShelfPreferenceKey, value: string) {
   } catch {
     // A preference that cannot be stored must never break the shelf.
   }
+}
+
+export function readShelfDeleteOriginalPreference(): boolean {
+  return readStored("deleteOriginal") === "on";
+}
+
+export function writeShelfDeleteOriginalPreference(deleteOriginal: boolean) {
+  writeStored("deleteOriginal", deleteOriginal ? "on" : "off");
 }
 
 /**

@@ -1,12 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type {
   BookSummary,
+  CompanionState, CompanionPreferences,
   CollectionDetails,
   CollectionSummary,
   FolderCollectionImportProgress,
   FolderCollectionImportResult,
   LibraryImportBatchResult,
   LibraryImportProgress,
+  LibraryUpdateBookRequest,
+  LibraryMergeDuplicatesRequest,
+  LibraryBatchTagsRequest,
   ReaderApi,
   ReaderShortcutProfileV1,
   ReadingAppearance,
@@ -26,6 +31,7 @@ import { CollectionsPage } from "../features/library/CollectionsPage.js";
 import { FolderImportSummary } from "../features/library/FolderImportSummary.js";
 import { FileImportSummary } from "../features/library/FileImportSummary.js";
 import { TxtEncodingDialog } from "../features/library/TxtEncodingDialog.js";
+import { formatFromFilename } from "../../../shared/book-formats.js";
 import { LibraryHome } from "../features/library/LibraryHome.js";
 import { UncategorizedPage } from "../features/library/UncategorizedPage.js";
 import { ScanPage } from "../features/scan/ScanPage.js";
@@ -45,6 +51,9 @@ import { describeReaderError, type ReaderNoticeModel } from "../errors/public-er
 import { InlineNotice } from "../components/InlineNotice.js";
 import { QuoteLibrary } from "../features/quotes/QuoteLibrary.js";
 import { useExternalOpen } from "./useExternalOpen.js";
+import { ButterflyMark } from "../features/shell/ButterflyMark.js";
+import { CompanionReaderControls, CompanionSettings } from "../features/shell/CompanionSettings.js";
+import { ReadingAnalyticsPage } from "../features/statistics/ReadingAnalyticsPage.js";
 
 type Props = { api?: ReaderApi };
 
@@ -88,8 +97,49 @@ export function App({ api = window.readerApi }: Props) {
     InitialReaderLifecycleState,
   );
   const [loading, setLoading] = useState(true);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const [companion, setCompanion] = useState<CompanionState | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    const unsubscribe = api.settings.onCompanionChanged?.(setCompanion);
+    void api.settings.getCompanion?.().then(value => { if (mounted) setCompanion(value); }).catch(() => undefined);
+    return () => { mounted = false; unsubscribe?.(); };
+  }, [api]);
+  function updateCompanion(patch: Partial<CompanionPreferences>) {
+    void api.settings.setCompanion?.(patch).then(setCompanion).catch(error => setNotice(describeReaderError(error, "library-load")));
+  }
+  const [systemReducedMotion, setSystemReducedMotion] = useState(() => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
+  const [externalStartup, setExternalStartup] = useState(() => window.location.hash === "#external-startup");
+  const [startupReveal, setStartupReveal] = useState(false);
+  const startupRequest = useRef<Promise<boolean> | undefined>(undefined);
+  const startupEligible = useRef(true);
+  const startupIsExternal = useRef(window.location.hash === "#external-startup");
+  const reduceMotion = reducedMotion || systemReducedMotion;
+  useEffect(() => {
+    if (window.location.hash !== "#external-startup") return;
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+  }, []);
+  const stageTransition = useRef<ViewTransition | null>(null);
+
+  function transitionStage(update: () => void) {
+    if (reduceMotion || externalStartup || typeof document.startViewTransition !== "function") {
+      update();
+      return;
+    }
+    stageTransition.current?.skipTransition();
+    const root = document.documentElement;
+    root.dataset.readerTransition = appearance.theme === "paper" ? "paper" : "dark";
+    const transition = document.startViewTransition(() => flushSync(update));
+    stageTransition.current = transition;
+    void transition.finished.catch(() => undefined).then(() => {
+      if (stageTransition.current !== transition) return;
+      stageTransition.current = null;
+      delete root.dataset.readerTransition;
+    });
+  }
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<ReaderNoticeModel | null>(null);
+  const [collectionToast, setCollectionToast] = useState(false);
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [collectionNotebookOpen, setCollectionNotebookOpen] = useState(false);
   const [seriesReviewKey, setSeriesReviewKey] = useState<string | null>(null);
@@ -104,11 +154,39 @@ export function App({ api = window.readerApi }: Props) {
   const [quoteRevision, setQuoteRevision] = useState(0);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const libraryVisible = !readerState.slot || readerState.slot.phase === "suspended";
+  const readerActive = readerState.slot?.phase === "active";
+  const [chromeHidden, setChromeHidden] = useState(false);
   const canOpenCommands = !loading && !openingNavigation && libraryVisible;
   const recordsApi = (api as ReaderApi & { records?: ReadingRecordsApi }).records;
   const openingAttempt = useRef<{ bookId: string; cancelled: boolean } | null>(null);
   const gridVisibility = useRef(new Map<string, number>());
   const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    setChromeHidden(false);
+    if (!readerActive) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const hide = () => setChromeHidden(true);
+    const schedule = () => { clearTimeout(timer); timer = setTimeout(hide, 2_000); };
+    const reveal = () => { setChromeHidden(false); schedule(); };
+    const pointer = (event: PointerEvent) => {
+      if (event.clientY <= 24 || event.clientY >= window.innerHeight - 24) reveal();
+      else schedule();
+    };
+    const wheel = (event: WheelEvent) => {
+      if ((event.target as Element | null)?.closest?.(".reader-stage")) hide();
+    };
+    schedule();
+    window.addEventListener("pointermove", pointer);
+    window.addEventListener("pointerdown", pointer);
+    window.addEventListener("wheel", wheel, { passive: true });
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointermove", pointer);
+      window.removeEventListener("pointerdown", pointer);
+      window.removeEventListener("wheel", wheel);
+    };
+  }, [readerActive]);
   const detailsBook = useMemo(
     () => books.find((item) => item.id === detailsBookId) ?? null,
     [books, detailsBookId],
@@ -130,6 +208,7 @@ export function App({ api = window.readerApi }: Props) {
       api.collections.listUnorganized(),
       api.settings.getAppearance(),
       api.settings.getShortcuts(),
+      api.settings.getReducedMotion?.().catch(() => false) ?? false,
     ])
       .then(([
         nextBooks,
@@ -137,6 +216,7 @@ export function App({ api = window.readerApi }: Props) {
         nextUnorganizedBooks,
         nextAppearance,
         nextShortcuts,
+        nextReducedMotion,
       ]) => {
         if (!current) return;
         setBooks(nextBooks);
@@ -144,6 +224,7 @@ export function App({ api = window.readerApi }: Props) {
         setUnorganizedBooks(nextUnorganizedBooks);
         setAppearance(nextAppearance);
         setShortcuts(nextShortcuts);
+        setReducedMotion(nextReducedMotion);
       })
       .catch((error) => current && setNotice(describeReaderError(error, "library-load")))
       .finally(() => current && setLoading(false));
@@ -151,6 +232,38 @@ export function App({ api = window.readerApi }: Props) {
       current = false;
     };
   }, [api]);
+
+  useEffect(() => {
+    if (!collectionToast) return;
+    const timer = setTimeout(() => setCollectionToast(false), 3_000);
+    return () => clearTimeout(timer);
+  }, [collectionToast]);
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const change = () => setSystemReducedMotion(media?.matches ?? false);
+    media?.addEventListener?.("change", change);
+    return () => media?.removeEventListener?.("change", change);
+  }, []);
+
+  useEffect(() => {
+    if (loading || !startupEligible.current) return;
+    let current = true;
+    startupRequest.current ??= api.app.prepareStartupReveal?.() ?? Promise.resolve(false);
+    void startupRequest.current.then(allowed => {
+      if (!current) return;
+      startupEligible.current = false;
+      if (allowed && !startupIsExternal.current && !reduceMotion && page === "home") {
+        performance.mark("aetherbound-startup-reveal");
+        setStartupReveal(true);
+      }
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [api, loading, page, reduceMotion]);
+
+  useEffect(() => {
+    if (startupReveal && (reduceMotion || page !== "home" || !libraryVisible)) setStartupReveal(false);
+  }, [startupReveal, reduceMotion, page, libraryVisible]);
 
   useEffect(() => api.collections.onFolderImportProgress((value) => {
     setFolderImportProgress(value);
@@ -269,11 +382,7 @@ export function App({ api = window.readerApi }: Props) {
     }
   }
 
-  async function updateBookMetadata(input: {
-    bookId: string;
-    title: string;
-    author: string | null;
-  }): Promise<BookSummary | null> {
+  async function updateBookMetadata(input: LibraryUpdateBookRequest): Promise<BookSummary | null> {
     if (api.library.updateBook) {
       const updated = await api.library.updateBook(input);
       await refreshLibraryAndCollections();
@@ -286,6 +395,8 @@ export function App({ api = window.readerApi }: Props) {
         ...book,
         title: input.title,
         author: input.author,
+        ...(input.seriesName !== undefined && { seriesName: input.seriesName }),
+        ...(input.tags !== undefined && { tags: input.tags }),
         updatedAt: new Date().toISOString(),
       };
       updatedBook = next;
@@ -315,18 +426,22 @@ export function App({ api = window.readerApi }: Props) {
     state: "unread" | "finished",
   ): Promise<void> {
     if (!bookIds.length) return;
-    if (api.library.setReadingState) {
+    const batchUpdate = api.library.setReadingStateBatch;
+    const singleUpdate = api.library.setReadingState;
+    if (batchUpdate || singleUpdate) {
       setBusy(true);
       setNotice(null);
       let failed = 0;
       try {
-        for (const bookId of bookIds) {
+        const batchSize = batchUpdate ? 200 : 1;
+        for (let offset = 0; offset < bookIds.length; offset += batchSize) {
+          const batch = bookIds.slice(offset, offset + batchSize);
           try {
-            const updated = await api.library.setReadingState({ bookId, state });
-            dispatchReader({ type: "evict", bookId });
-            if (updated) setBooks(current => current.map(book => book.id === bookId ? updated : book));
+            if (batchUpdate) await batchUpdate({ bookIds: batch, state });
+            else await singleUpdate!({ bookId: batch[0]!, state });
+            for (const bookId of batch) dispatchReader({ type: "evict", bookId });
           } catch {
-            failed++;
+            failed += batch.length;
           }
         }
         await refreshLibraryAndCollections();
@@ -356,6 +471,32 @@ export function App({ api = window.readerApi }: Props) {
         : book;
     setBooks((current) => current.map(applyState));
     setUnorganizedBooks((current) => current.map(applyState));
+  }
+
+  async function updateBookCover(bookId: string, clear: boolean) {
+    const action = clear ? api.library.clearBookCover : api.library.chooseBookCover;
+    if (!action) return null;
+    const book = await action(bookId);
+    if (book) await refreshLibraryAndCollections();
+    return book;
+  }
+
+  async function updateBookTags(input: LibraryBatchTagsRequest) {
+    if (!api.library.updateTagsBatch) return;
+    try {
+      for (let offset = 0; offset < input.bookIds.length; offset += 200) {
+        await api.library.updateTagsBatch({ ...input, bookIds: input.bookIds.slice(offset, offset + 200) });
+      }
+    } finally {
+      await refreshLibraryAndCollections();
+    }
+  }
+
+  async function mergeDuplicateBooks(input: LibraryMergeDuplicatesRequest) {
+    if (!api.library.mergeDuplicates) return;
+    await api.library.mergeDuplicates(input);
+    for (const bookId of [input.keepBookId, ...input.duplicateBookIds]) dispatchReader({ type: "evict", bookId });
+    await refreshLibraryAndCollections();
   }
 
   async function revealBookInFolder(bookId: string): Promise<boolean> {
@@ -390,6 +531,7 @@ export function App({ api = window.readerApi }: Props) {
     searchTarget?: { query: string; unitIndex: number } | null,
   ) {
     if (book.availabilityStatus !== "available") {
+      setExternalStartup(false);
       await relocateBook(book.id);
       return;
     }
@@ -406,7 +548,7 @@ export function App({ api = window.readerApi }: Props) {
     openingAttempt.current = attempt;
     setOpeningNavigation(true);
     if (
-      book.format === "epub"
+      book.format !== "txt"
       && (
         book.preparationStatus === "queued"
         || book.preparationStatus === "preparing"
@@ -422,7 +564,7 @@ export function App({ api = window.readerApi }: Props) {
         const reusable = await api.reader.canResume(book.id, retained.details.sourceRevision).catch(() => false);
         if (openingAttempt.current !== attempt || attempt.cancelled) return;
         if (reusable) {
-          dispatchReader({ type: "resume", traceId, target });
+          transitionStage(() => dispatchReader({ type: "resume", traceId, target }));
           return;
         }
         dispatchReader({ type: "evict", bookId: book.id });
@@ -441,6 +583,7 @@ export function App({ api = window.readerApi }: Props) {
     } catch (error) {
       if (openingAttempt.current !== attempt || attempt.cancelled) return;
       setNotice(describeReaderError(error, "open-book"));
+      setExternalStartup(false);
       void api.library.list().then(setBooks).catch(() => undefined);
     } finally {
       if (openingAttempt.current === attempt) {
@@ -516,6 +659,7 @@ export function App({ api = window.readerApi }: Props) {
   ): Promise<CollectionDetails> {
     const updated = await api.collections.addBooks(collectionId, bookIds);
     await refreshCollectionsAndUnorganized();
+    setCollectionToast(true);
     return updated;
   }
 
@@ -569,7 +713,7 @@ export function App({ api = window.readerApi }: Props) {
 
   function suspendReader() {
     if (readerState.slot?.phase !== "active") return;
-    dispatchReader({ type: "suspend" });
+    transitionStage(() => dispatchReader({ type: "suspend" }));
     setQuoteRevision(value => value + 1);
     setPage(lastLibraryPage);
     void api.library.list()
@@ -615,6 +759,7 @@ export function App({ api = window.readerApi }: Props) {
         setBooks(current => [event.book, ...current.filter(book => book.id !== event.book.id)]);
         await openBook(event.book);
       } else if (event.kind === "record") {
+        setExternalStartup(false);
         const currentBooks = await api.library.list();
         setBooks(currentBooks);
         const book = currentBooks.find(item => item.id === event.record.bookId && item.availabilityStatus === "available");
@@ -626,9 +771,11 @@ export function App({ api = window.readerApi }: Props) {
           setExternalRecord(event.record);
         }
       } else {
+        setExternalStartup(false);
         setExternalNotice(describeReaderError({ code: event.code, message: "" }, "open-book"));
       }
     } catch (error) {
+      setExternalStartup(false);
       setExternalNotice(describeReaderError(error, "open-book"));
     }
   });
@@ -681,9 +828,11 @@ export function App({ api = window.readerApi }: Props) {
     <QuoteLibrary onOpenUrl={api.app.openExternalUrl} api={recordsApi} books={books} revision={quoteRevision}
       initialRecord={externalRecord} onInitialRecordConsumed={() => setExternalRecord(null)}
       onOpenSource={openQuoteSource} onChanged={() => setQuoteRevision((value) => value + 1)} />
+  ) : page === "statistics" ? (
+    <ReadingAnalyticsPage api={api} collections={hydratedCollections} />
   ) : page === "search" ? (
     <FulltextSearchPage active={libraryVisible} books={books} extras={api.extras}
-      onSearch={(query, offset = 0) => api.search.fulltext({ query, offset, limit: 20 })}
+      onSearch={(query, offset = 0, format) => api.search.fulltext({ query, offset, limit: 20, ...(format && { format }) })}
       onOpenBook={id => { const book = books.find(book => book.id === id); if (book) void openBook(book); }}
       onOpenResult={(result, query) => { const book = books.find(book => book.id === result.bookId); if (book) void openBook(book, null, { query, unitIndex: result.unitIndex }); }} />
   ) : page === "books" ? (
@@ -703,6 +852,10 @@ export function App({ api = window.readerApi }: Props) {
       onGetMemberships={api.collections.getMemberships}
       onCreateCollection={createCollection}
       onAddBooksToCollection={addBooksToCollection}
+      onRemoveBooksFromCollection={removeBooksFromCollection}
+      onUpdateBookTags={api.library.updateTagsBatch ? updateBookTags : undefined}
+      onListDuplicates={api.library.listDuplicates}
+      onMergeDuplicates={api.library.mergeDuplicates ? mergeDuplicateBooks : undefined}
     />
   ) : page === "collections" ? (
     <CollectionsPage
@@ -799,6 +952,8 @@ export function App({ api = window.readerApi }: Props) {
             void openBook(book, location);
           }}
           onUpdateMetadata={updateBookMetadata}
+          onChooseCover={api.library.chooseBookCover ? bookId => updateBookCover(bookId, false) : undefined}
+          onClearCover={api.library.clearBookCover ? bookId => updateBookCover(bookId, true) : undefined}
           onSetReadingState={setSingleBookReadingState}
           onRevealInFolder={api.library.revealInFolder ? revealBookInFolder : undefined}
           onRelocate={api.library.relocate ? relocateBook : undefined}
@@ -846,6 +1001,15 @@ export function App({ api = window.readerApi }: Props) {
       importNotices={importNotices}
       page={selectedCollectionId ? "collections" : page}
       viewKey={libraryViewKey}
+      reducedMotion={reduceMotion}
+      companionSettings={companion && <CompanionSettings state={companion} update={updateCompanion} />}
+      onReducedMotionChange={api.settings.setReducedMotion ? next => {
+        setReducedMotion(next);
+        void api.settings.setReducedMotion?.(next).catch(error => {
+          setReducedMotion(!next);
+          setNotice(describeReaderError(error, "library-load"));
+        });
+      } : undefined}
       scrollFrozen={Boolean(openingBook) || readerState.slot?.phase === "presenting" || readerState.slot?.phase === "active"}
       books={books}
       settingsSubpage={settingsSubpage}
@@ -889,6 +1053,10 @@ export function App({ api = window.readerApi }: Props) {
     <LibraryDialogsEnabled value={libraryVisible}>
     <div
       className="app"
+      data-reduced-motion={reduceMotion ? "true" : undefined}
+      data-reader-chrome-hidden={readerActive && chromeHidden ? "true" : undefined}
+      data-companion-minimal={readerActive && companion?.preferences.minimal ? "true" : undefined}
+      data-startup-reveal={startupReveal && !loading && !reduceMotion && page === "home" && libraryVisible ? "true" : undefined}
       data-theme={appearance.theme}
       onDragEnter={(event) => {
         if (!event.dataTransfer?.types?.includes("Files")) return;
@@ -913,7 +1081,7 @@ export function App({ api = window.readerApi }: Props) {
         dragDepthRef.current = 0;
         setDraggingFiles(false);
         const files = Array.from(event.dataTransfer.files);
-        void importDroppedFiles(files.filter(file => /\.(txt|epub)$/i.test(file.name)));
+        void importDroppedFiles(files.filter(file => formatFromFilename(file.name)));
       }}
     >
       <EpubRunnerPrewarm />
@@ -938,13 +1106,23 @@ export function App({ api = window.readerApi }: Props) {
         <div className="drop-import-overlay" role="status" aria-label="拖拽导入提示">
           <div className="drop-import-overlay__card">
             <strong>释放以导入书籍</strong>
-            <span>支持拖入 .epub 与 .txt 文件{selectedCollectionId ? "（将自动加入当前珍藏）" : ""}</span>
+            <span>支持拖入 TXT、EPUB、AZW3、MOBI 与 FB2 文件{selectedCollectionId ? "（将自动加入当前珍藏）" : ""}</span>
           </div>
         </div>
       )}
+      {startupReveal && !loading && !reduceMotion && page === "home" && libraryVisible && (
+        <div className="startup-flight" aria-hidden="true" onAnimationEnd={event => {
+          if (event.target === event.currentTarget) setStartupReveal(false);
+        }}><ButterflyMark className="startup-butterfly" /></div>
+      )}
+      {collectionToast && <div className="reader-action-toast library-themed" role="status">已加入珍藏</div>}
+      {readerActive && companion && <CompanionReaderControls state={companion} update={updateCompanion} />}
       {loading ? <LoadingLibrary /> : (
         <ReaderStage
           phase={readerState.slot?.phase ?? "library"}
+          reducedMotion={reduceMotion}
+          externalStartup={externalStartup}
+          warmPaper={appearance.theme === "paper"}
           library={libraryView}
           reader={readerState.slot ? (
             <ReaderView
@@ -955,6 +1133,7 @@ export function App({ api = window.readerApi }: Props) {
               shortcuts={shortcuts}
               active={readerState.slot.phase === "active"}
               titleBarVisible={readerState.slot.phase === "presenting" || readerState.slot.phase === "active"}
+              reducedMotion={reduceMotion}
               initialLocation={openTarget && "location" in openTarget ? openTarget.location : null}
               onLocationConsumed={consumeOpenTarget}
               initialSearchTarget={openTarget && "search" in openTarget ? openTarget.search : null}
@@ -964,8 +1143,10 @@ export function App({ api = window.readerApi }: Props) {
               onReady={() => {
                 if (readerState.slot?.phase !== "preparing") return;
                 readerOpenTraces.mark(readerState.slot.traceId, "stable-paint");
-                dispatchReader({ type: "ready" });
-                dispatchReader({ type: "present" });
+                transitionStage(() => {
+                  dispatchReader({ type: "ready" });
+                  dispatchReader({ type: "present" });
+                });
               }}
               onOpenPhase={(phase) => {
                 if (!readerState.slot) return;
@@ -976,6 +1157,7 @@ export function App({ api = window.readerApi }: Props) {
                 const details = readerState.slot.details;
                 void api.reader.closeSession(details.book.id, details.sessionId, null).catch(() => undefined);
                 dispatchReader({ type: "fail" });
+                setExternalStartup(false);
                 setNotice(error);
               }}
               onSuspend={suspendReader}
@@ -986,6 +1168,7 @@ export function App({ api = window.readerApi }: Props) {
             if (readerState.slot?.phase !== "presenting") return;
             readerOpenTraces.mark(readerState.slot.traceId, "interactive");
             dispatchReader({ type: "presented" });
+            setExternalStartup(false);
           }}
         />
       )}

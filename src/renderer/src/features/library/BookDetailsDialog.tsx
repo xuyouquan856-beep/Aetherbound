@@ -1,4 +1,8 @@
 import { isFinished, readingPercent } from "./reading-status.js";
+import { TxtPreferenceSettings } from "../reader/TxtPreferenceSettings.js";
+import { downloadRecordFile } from "../reader/reading-record-export.js";
+import { formatRecordsJson, formatRecordsMarkdown } from "../../../../shared/quote-markdown.js";
+import { parseTagsInput } from "../../../../shared/tags.js";
 import {
   ArrowCounterClockwise,
   Bookmarks,
@@ -21,6 +25,7 @@ import type {
   CollectionMembership,
   CollectionSummary,
   ReadingLocationV1,
+  LibraryUpdateBookRequest,
 } from "../../../../shared/contracts.js";
 import type { ReadingRecord, ReadingRecordsApi } from "../../../../shared/reading-records.js";
 import { LibraryDialog } from "../shell/LibraryDialog.js";
@@ -39,7 +44,9 @@ type Props = {
   busy?: boolean;
   onClose(): void;
   onOpen(book: BookSummary, location?: ReadingLocationV1 | null): void;
-  onUpdateMetadata?(input: { bookId: string; title: string; author: string | null }): Promise<BookSummary | null>;
+  onUpdateMetadata?(input: LibraryUpdateBookRequest): Promise<BookSummary | null>;
+  onChooseCover?(bookId: string): Promise<BookSummary | null>;
+  onClearCover?(bookId: string): Promise<BookSummary | null>;
   onSetReadingState?(input: { bookId: string; state: "unread" | "finished" }): Promise<BookSummary | null>;
   onRevealInFolder?(bookId: string): Promise<boolean>;
   onRelocate?(bookId: string): Promise<BookSummary | null>;
@@ -64,15 +71,6 @@ function kindLabel(kind: ReadingRecord["kind"]): string {
   return "摘录";
 }
 
-function downloadMarkdown(filename: string, content: string) {
-  const url = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function BookDetailsDialog({
   book,
   collections,
@@ -81,6 +79,8 @@ export function BookDetailsDialog({
   onClose,
   onOpen,
   onUpdateMetadata,
+  onChooseCover,
+  onClearCover,
   onSetReadingState,
   onRevealInFolder,
   onRelocate,
@@ -92,10 +92,15 @@ export function BookDetailsDialog({
 }: Props) {
   const pref = useBookPreference(book.id);
   const pinned = Boolean(pref.pinned);
-  const [draft, setDraft] = useState<{ bookId: string; title?: string; author?: string }>();
+  const [draft, setDraft] = useState<{ bookId: string; title?: string; author?: string; seriesName?: string; tagText?: string }>();
   const edited = draft?.bookId === book.id ? draft : undefined;
   const title = edited?.title ?? book.title;
   const author = edited?.author ?? book.author ?? "";
+  const seriesName = edited?.seriesName ?? book.seriesName ?? "";
+  const originalTags = (book.tags ?? []).join(", ");
+  const tagText = edited?.tagText ?? originalTags;
+  const tags = parseTagsInput(tagText);
+  const [savingCover, setSavingCover] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
   const [updatingState, setUpdatingState] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -160,11 +165,13 @@ export function BookDetailsDialog({
     return counts;
   }, [records]);
 
-  const metadataChanged = title.trim() !== book.title || (author.trim() || null) !== (book.author || null);
+  const seriesChanged = seriesName.trim() !== (book.seriesName ?? "");
+  const tagsChanged = tagText !== originalTags;
+  const metadataChanged = title.trim() !== book.title || (author.trim() || null) !== (book.author || null) || seriesChanged || tagsChanged;
 
   async function handleSaveMetadata(event: React.FormEvent) {
     event.preventDefault();
-    if (!onUpdateMetadata || !title.trim() || savingMeta) return;
+    if (!onUpdateMetadata || !title.trim() || savingMeta || !tags.success) return;
     setSavingMeta(true);
     setStatusMessage(null);
     try {
@@ -172,6 +179,8 @@ export function BookDetailsDialog({
         bookId: book.id,
         title: title.trim(),
         author: author.trim() || null,
+        ...(seriesChanged && { seriesName: seriesName.trim() || null }),
+        ...(tagsChanged && { tags: tags.data }),
       });
       setDraft(current => current === edited ? undefined : current);
       setStatusMessage("书目信息已保存");
@@ -179,6 +188,20 @@ export function BookDetailsDialog({
       setStatusMessage("保存书目信息失败");
     } finally {
       setSavingMeta(false);
+    }
+  }
+
+  async function changeCover(clear: boolean) {
+    const action = clear ? onClearCover : onChooseCover;
+    if (!action || savingCover) return;
+    setSavingCover(true);
+    setStatusMessage(null);
+    try {
+      if (await action(book.id)) setStatusMessage(clear ? "已恢复自动封面" : "自定义封面已保存");
+    } catch {
+      setStatusMessage("无法更新封面。请选择 PNG、JPEG 或 WebP 图片。");
+    } finally {
+      setSavingCover(false);
     }
   }
 
@@ -231,17 +254,11 @@ export function BookDetailsDialog({
     }
   }
 
-  function handleExportBookRecords() {
+  function handleExportBookRecords(format: "md" | "json") {
     if (records.length === 0) return;
-    const header = `# 《${book.title}》阅读笔记与摘录\n\n- **作者**：${book.author || "未知作者"}\n- **导出时间**：${formatDateTime(new Date().toISOString())}\n- **记录总数**：${records.length} 条\n\n---\n\n`;
-    const body = records.map((r) => {
-      const tag = kindLabel(r.kind);
-      const quote = r.text ? `> ${r.text.replace(/\n/g, "\n> ")}\n` : "";
-      const note = r.note ? `\n**想法**：${r.note}\n` : "";
-      return `### [${tag}] ${formatDateTime(r.createdAt)}\n\n${quote}${note}`;
-    }).join("\n---\n\n");
     const safeTitle = book.title.replace(/[\\/:*?"<>|]/g, "_");
-    downloadMarkdown(`${safeTitle}-笔记摘录.md`, header + body);
+    if (format === "json") downloadRecordFile(`${safeTitle}-笔记摘录.json`, formatRecordsJson(records), "application/json");
+    else downloadRecordFile(`${safeTitle}-笔记摘录.md`, formatRecordsMarkdown(records, book.title, book.author), "text/markdown;charset=utf-8");
   }
 
   return (
@@ -294,6 +311,9 @@ export function BookDetailsDialog({
                 </div>
               </div>
             )}
+            {onChooseCover && <button type="button" className="button" disabled={busy || savingCover} onClick={() => void changeCover(false)}>更换封面</button>}
+            {onClearCover && book.coverUrl?.endsWith("/custom-cover") &&
+              <button type="button" className="button" disabled={busy || savingCover} onClick={() => void changeCover(true)}>恢复自动封面</button>}
           </div>
 
           <div className="book-details-dialog__summary">
@@ -421,15 +441,22 @@ export function BookDetailsDialog({
                   onChange={(e) => setDraft({ ...edited, bookId: book.id, author: e.target.value })}
                 />
               </label>
+              <label><span>系列</span><input aria-label="编辑系列" disabled={savingMeta} value={seriesName} maxLength={200}
+                onChange={event => setDraft({ ...edited, bookId: book.id, seriesName: event.target.value })} /></label>
+              <label><span>标签</span><input aria-label="编辑标签" disabled={savingMeta} value={tagText} maxLength={1200}
+                aria-invalid={!tags.success} placeholder="用逗号分隔"
+                onChange={event => setDraft({ ...edited, bookId: book.id, tagText: event.target.value })} /></label>
+              {!tags.success && <small>最多 24 个标签，每个最多 48 字符。</small>}
               <button
                 type="submit"
                 className="button button--primary"
-                disabled={busy || savingMeta || !title.trim() || !metadataChanged}
+                disabled={busy || savingMeta || !title.trim() || !tags.success || !metadataChanged}
               >
                 {savingMeta ? "保存中…" : "保存信息"}
               </button>
             </div>
           </form>
+          {book.format === "txt" && <TxtPreferenceSettings key={book.id} bookId={book.id} />}
 
           <section className="book-details-section" aria-label="阅读状态与进度">
             <h3><CheckCircle size={17} /> 阅读进度管理</h3>
@@ -529,12 +556,13 @@ export function BookDetailsDialog({
                   </small>
                 )}
               </h3>
-              {records.length > 0 && (
-                <button type="button" className="button" onClick={handleExportBookRecords}>
+              {records.length > 0 && <>
+                <button type="button" className="button" onClick={() => handleExportBookRecords("md")}>
                   <DownloadSimple size={16} />
                   导出 Markdown
                 </button>
-              )}
+                <button type="button" className="button" onClick={() => handleExportBookRecords("json")}>导出 JSON</button>
+              </>}
             </div>
             {loadingRecords ? (
               <p className="book-details-muted">正在读取本书记录…</p>

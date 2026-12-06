@@ -1,14 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { z } from "zod";
 import { extrasChannels, FontEntrySchema, DictionaryEntrySchema, IndexOverviewSchema, ReadingStatisticsSchema } from "../../shared/reader-extras.js";
 import {
   AppInfoSchema, BookDetailsSchema, BookSummarySchema, ChapterContentSchema,
+  SaveTxtPreferencesSchema, TxtPreferencesScopeSchema,
   CollectionBookIdsRequestSchema, CollectionCreateRequestSchema,
   CollectionDetailsSchema, CollectionIdRequestSchema, CollectionMembershipSchema,
   CollectionMembershipsRequestSchema, CollectionRenameRequestSchema,
   CollectionSummarySchema, FolderCollectionImportProgressSchema,
   FolderCollectionImportResultSchema,
-  EpubBinaryRequestSchema, EpubBinaryResponseSchema,
+  EpubBinaryRequestSchema, EpubBinaryResponseSchema, EpubBookSummarySchema,
   FulltextSearchRequestSchema, FulltextSearchResponseSchema,
   LibraryImportBatchResultSchema,
   LibraryBackupPreferencesSchema,
@@ -16,9 +17,12 @@ import {
   LibraryImportProgressSchema,
   LibraryRemoveRequestSchema, LibraryRemoveResultSchema,
   LibrarySetReadingStateRequestSchema,
+  LibraryBatchReadingStateSchema, LibraryBatchTagsSchema, LibraryDuplicateGroupSchema,
+  LibraryMergeDuplicatesResultSchema, LibraryMergeDuplicatesSchema,
   LibraryUpdateBookRequestSchema,
   PublicPreparationEventSchema,
-  ReaderShortcutProfileSchema, ReadingAppearanceSchema, ReadingLocationSchema,
+  ReaderShortcutProfileSchema, ReadingAppearanceSchema, ReadingLocationSchema, ReducedMotionSchema, CompanionPreferencesSchema, CompanionStateSchema,
+  ReadingAnalyticsRequestSchema, ReadingAnalyticsSchema, ReadingCardPngSchema,
   RetainedReaderRequestSchema,
   LibraryScanJobRequestSchema,
   LibraryScanSnapshotSchema,
@@ -39,20 +43,26 @@ import {
 import { channels } from "../../shared/ipc.js";
 import { ListReadingRecordsSchema, ObsidianHandoffRequestSchema, ReadingRecordSchema, RemoveReadingRecordSchema, SaveReadingRecordSchema } from "../../shared/reading-records.js";
 import { publicError, ReaderError } from "../../shared/errors.js";
-import { resolveTxtRevision, txtBookProgress } from "../../formats/txt/locator.js";
+import { resolveTxtChapterLayout } from "../../formats/txt/locator.js";
 import { basename, extname } from "node:path";
-import { open, realpath, stat } from "node:fs/promises";
+import { open, realpath, stat, writeFile } from "node:fs/promises";
 import type { Services } from "../bootstrap/services.js";
 import { moveFileToRecycleBin } from "../trash/recycle-bin.js";
 import { validatedHandler } from "./validated-handler.js";
 import { runBackupTask } from "../run-backup-task.js";
 import { TxtEncodings } from "../../shared/txt-encodings.js";
+import { TxtPreferencesSchema } from "../../shared/txt-chapter-rule.js";
+import { BookFormats, formatFromExtension, type BookFormat } from "../../shared/book-formats.js";
 import { decodeTxt } from "../../formats/txt/decode.js";
 import { sendRecordToObsidian } from "../obsidian-handoff.js";
 import { WindowTitleBarAppearanceSchema } from "../../shared/window-title-bar.js";
 import { setWindowTitleBar } from "../window-title-bar.js";
 import { showOriginalRecovery } from "../trash/original-recovery-notice.js";
 import type { RecycleRecovery } from "../../backend/library/recycle-original.js";
+import { BookDuplicatesService } from "../../backend/library/book-duplicates-service.js";
+import { MAX_EPUB_COVER_BYTES } from "../../formats/epub/cover.js";
+import { readingAnalytics } from "../../backend/sessions/reading-analytics.js";
+import { runTxtOpenTask } from "../run-reader-compute-task.js";
 
 const bookIdSchema = z.string().min(1).max(128).regex(/^[^\\/:]+$/);
 const bookRequest = z.object({ bookId: bookIdSchema }).strict();
@@ -108,7 +118,40 @@ function assertTrustedSender(event: IpcMainInvokeEvent) {
   }
 }
 
-export function registerIpc(services: Services, rendererReady?: (sender: WebContents) => void) {
+export function registerIpc(services: Services, rendererReady?: (sender: WebContents) => void, companion?: import("../companion-window.js").CompanionWindow) {
+  const startupShown = new WeakSet<BrowserWindow>();
+  register(channels.appPrepareStartupReveal, (payload, event) => validatedHandler(z.void(), z.boolean(), async () => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || startupShown.has(window)) return false;
+    startupShown.add(window);
+    if (window.isVisible()) return true;
+    return new Promise<boolean>(resolve => {
+      const shown = () => { window.removeListener("closed", closed); resolve(true); };
+      const closed = () => { window.removeListener("show", shown); resolve(false); };
+      window.once("show", shown);
+      window.once("closed", closed);
+    });
+  })(payload));
+  register(channels.readingAnalytics, validatedHandler(ReadingAnalyticsRequestSchema, ReadingAnalyticsSchema, request => readingAnalytics(services.db.db, request)));
+  register(channels.readingCardExport, (payload, event) => validatedHandler(ReadingCardPngSchema, z.boolean(), async bytes => {
+    const buffer = Buffer.from(bytes);
+    if (buffer.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" || buffer.toString("ascii", 12, 16) !== "IHDR"
+      || buffer.readUInt32BE(16) !== 1000 || buffer.readUInt32BE(20) !== 720 || nativeImage.createFromBuffer(buffer).isEmpty()) {
+      throw new ReaderError("INVALID_REQUEST", "阅读卡片图像无效。");
+    }
+    const options = { title: "导出星海阅读卡片", defaultPath: "星海阅读卡片.png", filters: [{ name: "PNG 图像", extensions: ["png"] }] };
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const selection = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+    if (selection.canceled || !selection.filePath) return false;
+    await writeFile(selection.filePath, buffer);
+    return true;
+  })(payload));
+  if (companion) {
+    register(channels.companionGet, validatedHandler(z.void(), CompanionStateSchema, () => companion.get()));
+    register(channels.companionSet, validatedHandler(CompanionPreferencesSchema.partial(), CompanionStateSchema, value => companion.update(value)));
+  }
+  let duplicates: BookDuplicatesService | undefined;
+  const duplicateService = () => duplicates ??= new BookDuplicatesService(services.db.db, { openTxt: runTxtOpenTask });
   const extras = services.readerExtras;
   register(extrasChannels.fonts, validatedHandler(z.void(), z.object({ system: z.array(z.string().max(200)), custom: z.array(FontEntrySchema) }).strict(), () => extras.fonts()));
   register(extrasChannels.importFont, validatedHandler(z.void(), FontEntrySchema.nullable(), () => extras.importFont()));
@@ -209,14 +252,14 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
   async function chooseAndImportMixed(event: IpcMainInvokeEvent) {
     const selection = await dialog.showOpenDialog({
       properties: ["openFile", "multiSelections"],
-      filters: [{ name: "书籍文件", extensions: ["txt", "epub"] }],
+      filters: [{ name: "书籍文件", extensions: [...BookFormats] }],
     });
     if (selection.canceled || selection.filePaths.length === 0) {
       return { status: "cancelled" as const };
     }
     const files = selection.filePaths.map((path) => ({
       path,
-      format: extname(path).toLowerCase() === ".epub" ? "epub" as const : "txt" as const,
+      format: formatFromExtension(extname(path)) ?? "txt",
     }));
     const items = await services.importer.importMixedFiles(files, (progress) => {
       event.sender.send(channels.libraryImportProgress, LibraryImportProgressSchema.parse(progress));
@@ -312,9 +355,7 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
       const book = services.library.getBook(bookId);
       const selection = await dialog.showOpenDialog({
         properties: ["openFile"],
-        filters: book.format === "epub"
-          ? [{ name: "EPUB 电子书", extensions: ["epub"] }]
-          : [{ name: "TXT 小说", extensions: ["txt"] }],
+        filters: [{ name: `${book.format.toUpperCase()} 书籍`, extensions: [book.format] }],
       });
       if (selection.canceled || selection.filePaths.length === 0) {
         return null;
@@ -327,12 +368,62 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
   register(channels.libraryUpdateBook, validatedHandler(
     LibraryUpdateBookRequestSchema,
     BookSummarySchema,
-    ({ bookId, title, author }) => services.library.updateBookMetadata(bookId, { title, author }),
+    ({ bookId, ...metadata }) => services.library.updateBookMetadata(bookId, metadata),
   ));
   register(channels.librarySetReadingState, validatedHandler(
     LibrarySetReadingStateRequestSchema,
     BookSummarySchema,
     ({ bookId, state }) => services.library.setReadingState(bookId, state),
+  ));
+  register(channels.librarySetReadingStateBatch, validatedHandler(
+    LibraryBatchReadingStateSchema, z.void(), ({ bookIds, state }) => {
+      services.db.db.transaction(() => {
+        for (const bookId of bookIds) services.library.setReadingState(bookId, state);
+      })();
+    },
+  ));
+  register(channels.libraryUpdateTagsBatch, validatedHandler(
+    LibraryBatchTagsSchema, z.void(), ({ bookIds, tags, operation }) =>
+      services.library.updateBookTags(bookIds, tags, operation),
+  ));
+  register(channels.libraryChooseBookCover, validatedHandler(
+    bookRequest, BookSummarySchema.nullable(), async ({ bookId }) => {
+      const selection = await dialog.showOpenDialog({
+        properties: ["openFile"],
+        filters: [{ name: "书籍封面", extensions: ["png", "jpg", "jpeg", "webp"] }],
+      });
+      const path = selection.filePaths[0];
+      if (selection.canceled || !path) return null;
+      const file = await open(path, "r");
+      try {
+        const facts = await file.stat();
+        if (!facts.isFile() || facts.size <= 0 || facts.size > MAX_EPUB_COVER_BYTES) {
+          throw new ReaderError("INVALID_REQUEST", "封面应为不超过 8 MiB 的图片文件。");
+        }
+        const buffer = new Uint8Array(facts.size);
+        let offset = 0;
+        while (offset < buffer.length) {
+          const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset);
+          if (bytesRead === 0) throw new ReaderError("FILE_NOT_READABLE", "封面文件发生变化，请重新选择。");
+          offset += bytesRead;
+        }
+        return services.library.setCustomCover(bookId, buffer);
+      } finally { await file.close(); }
+    },
+  ));
+  register(channels.libraryClearBookCover, validatedHandler(
+    bookRequest, BookSummarySchema, ({ bookId }) => services.library.clearCustomCover(bookId),
+  ));
+  register(channels.libraryListDuplicates, validatedHandler(
+    z.void(), z.array(LibraryDuplicateGroupSchema), () => duplicateService().list(),
+  ));
+  register(channels.libraryMergeDuplicates, validatedHandler(
+    LibraryMergeDuplicatesSchema, LibraryMergeDuplicatesResultSchema, async input => {
+      const result = await duplicateService().merge(input);
+      for (const bookId of input.duplicateBookIds) services.textIndexer.removeBook(bookId);
+      services.library.resetCoverCache();
+      return result;
+    },
   ));
   register(channels.libraryRevealInFolder, validatedHandler(
     bookRequest,
@@ -350,13 +441,13 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
       LibraryImportPathsRequestSchema,
       LibraryImportBatchResultSchema,
       async ({ paths }) => {
-        const validFiles: Array<{ path: string; format: "txt" | "epub" }> = [];
+        const validFiles: Array<{ path: string; format: BookFormat }> = [];
         for (const rawPath of paths) {
-          const ext = extname(rawPath).toLowerCase();
-          if (ext !== ".txt" && ext !== ".epub") continue;
+          const format = formatFromExtension(extname(rawPath));
+          if (!format) continue;
           validFiles.push({
             path: rawPath,
-            format: ext === ".epub" ? "epub" : "txt",
+            format,
           });
         }
         if (validFiles.length === 0) {
@@ -463,14 +554,14 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
 
   register(channels.readerOpen, validatedHandler(bookRequest, BookDetailsSchema, async ({ bookId }) => {
     const book = services.library.getBook(bookId);
-    if (book.format === "epub") {
+    if (book.format !== "txt") {
       await services.preparations.ensureReady(bookId);
       const publication = await services.library.readPublication(bookId);
       const source = services.library.getSourceForBook(bookId);
       const persisted = services.progress.get(bookId);
       const savedLocation = persisted?.format === "epub" ? persisted : null;
       const sessionId = services.sessions.openSession(bookId, source.sourceRevision, savedLocation);
-      return { book, sourceRevision: source.sourceRevision, publication, savedLocation, sessionId };
+      return { book: EpubBookSummarySchema.parse(services.library.getBook(bookId)), sourceRevision: source.sourceRevision, publication, savedLocation, sessionId };
     }
     const document = await services.library.readDocument(bookId);
     const source = services.library.getSourceForBook(bookId);
@@ -481,18 +572,13 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
     const persistedLocation = services.progress.get(bookId);
     let savedLocation = persistedLocation?.format === "txt" ? persistedLocation : null;
     let approximateResume = false;
-    const savedChapter = document.chapters.find(chapter => chapter.id === savedLocation?.primary.chapterId);
-    if (savedLocation && (savedLocation.sourceRevision !== source.sourceRevision || !savedChapter)) {
-      const resolved = resolveTxtRevision(document.chapters.map((chapter) => ({
-        chapter,
-        text: document.text.slice(chapter.startOffset, chapter.endOffset),
-      })), savedLocation, source.sourceRevision);
+    if (savedLocation) {
+      const resolved = resolveTxtChapterLayout(document.chapters, document.text, savedLocation, source.sourceRevision);
+      const changed = savedLocation.sourceRevision !== resolved.location.sourceRevision
+        || savedLocation.primary.chapterId !== resolved.location.primary.chapterId;
       savedLocation = resolved.location;
       approximateResume = resolved.approximate;
-      if (!approximateResume) services.progress.save(bookId, savedLocation, new Date().toISOString());
-    } else if (savedLocation && savedChapter) {
-      const resource = savedLocation.progression.resource;
-      savedLocation = { ...savedLocation, progression: { resource, total: txtBookProgress(savedChapter, resource, document.text.length) } };
+      if (changed && !approximateResume) services.progress.save(bookId, savedLocation, new Date().toISOString());
     }
     const sessionId = services.sessions.openSession(bookId, source.sourceRevision, savedLocation);
     return { book, sourceRevision: source.sourceRevision, chapters: document.chapters, savedLocation, sessionId, ...(approximateResume && { approximateResume }) };
@@ -505,7 +591,7 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
   register(channels.readerCanResume, validatedHandler(
     RetainedReaderRequestSchema,
     z.boolean(),
-    ({ bookId, sourceRevision }) => services.library.isSourceCurrent(bookId, sourceRevision),
+    ({ bookId, sourceRevision }) => services.library.isSourceCurrent(bookId, sourceRevision, true),
   ));
   register(channels.readerChapter, validatedHandler(chapterRequest, ChapterContentSchema, ({ bookId, chapterId }) => services.library.getChapter(bookId, chapterId)));
   register(channels.readerSaveProgress, validatedHandler(saveRequest, z.void(), ({ bookId, sessionId, location }) => services.sessions.heartbeat(sessionId, bookId, location)));
@@ -531,6 +617,21 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
     ),
   ));
   register(channels.settingsGet, validatedHandler(z.void(), ReadingAppearanceSchema, () => services.settings.getAppearance()));
+  register(channels.settingsReducedMotionGet, validatedHandler(z.void(), ReducedMotionSchema, () => services.settings.getReducedMotion()));
+  register(channels.settingsReducedMotionSet, validatedHandler(ReducedMotionSchema, ReducedMotionSchema, value => services.settings.saveReducedMotion(value)));
+  register(channels.settingsTxtGet, validatedHandler(
+    TxtPreferencesScopeSchema, TxtPreferencesSchema.nullable(),
+    ({ bookId }) => services.settings.getTxtPreferences(bookId),
+  ));
+  register(channels.settingsTxtSave, validatedHandler(
+    SaveTxtPreferencesSchema, z.void(),
+    ({ bookId, value }) => {
+      if (bookId && services.library.getBook(bookId).format !== "txt") {
+        throw new ReaderError("INVALID_REQUEST", "这项设置仅适用于 TXT。");
+      }
+      services.settings.saveTxtPreferences(bookId, value);
+    },
+  ));
   register(channels.settingsUpdate, validatedHandler(ReadingAppearanceSchema, ReadingAppearanceSchema, (value) => services.settings.saveAppearance(value)));
   register(channels.settingsShortcutsGet, validatedHandler(
     z.void(),
@@ -544,8 +645,8 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
   ));
   register(channels.searchFulltext, validatedHandler(
     FulltextSearchRequestSchema, FulltextSearchResponseSchema,
-    async ({ query, limit, offset }) => {
-      const results = services.textIndexer.search(query, limit, offset);
+    async ({ query, limit, offset, format }) => {
+      const results = services.textIndexer.search(query, limit, offset, format);
       return results.map(r => ({
         bookId: r.bookId,
         title: r.title,

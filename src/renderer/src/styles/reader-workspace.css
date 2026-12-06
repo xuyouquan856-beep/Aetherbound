@@ -278,12 +278,6 @@
   position: fixed;
   inset: auto;
   margin: 0;
-  padding: 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 12px 36px #0003;
   overflow: auto;
   font: 13px/1.45 var(--font-ui, system-ui);
 }
@@ -455,6 +449,8 @@
 .reader-shell .reader-record[data-color="pink"] {
   border-left-color: #cb84ad;
 }
+.reader-shell .reader-record[data-color="green"] { border-left-color: #70cf8b; }
+.reader-shell .reader-record[data-color="purple"] { border-left-color: #a78be8; }
 .reader-record-meta > span {
   display: flex;
   align-items: center;
@@ -589,6 +585,8 @@
 [data-color="pink"] .reader-color-dot {
   background: #cb84ad;
 }
+[data-color="green"] .reader-color-dot { background: #70cf8b; }
+[data-color="purple"] .reader-color-dot { background: #a78be8; }
 .reader-shell button:focus-visible,
 .reader-select-popup :is(button, input, [cmdk-item]):focus-visible {
   outline: 2px solid var(--accent);

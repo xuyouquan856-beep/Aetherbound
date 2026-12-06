@@ -2,17 +2,13 @@ import { lstat, opendir, realpath } from "node:fs/promises";
 import { extname, join, relative, sep } from "node:path";
 import { QUARANTINE_DIR_NAME } from "./recycle-file.js";
 import { InventoryEntryInput } from "./types.js";
+import { formatFromExtension } from "../../shared/book-formats.js";
 
 export type WalkedInventoryEntry = InventoryEntryInput & {
   absolutePath: string;
 };
 
-const supportedFormat = (name: string): "txt" | "epub" | null => {
-  const extension = extname(name).toLowerCase();
-  if (extension === ".txt") return "txt";
-  if (extension === ".epub") return "epub";
-  return null;
-};
+const supportedFormat = (name: string) => formatFromExtension(extname(name));
 
 /**
  * True when `candidate` is the root itself or strictly inside it.
@@ -30,7 +26,7 @@ function isInsideRoot(rootReal: string, candidate: string): boolean {
 }
 
 /**
- * Walks a folder and yields every TXT and EPUB in it.
+ * Walks a folder and yields its supported book files.
  *
  * Syscall budget matters here: this runs over the user's whole book folder, and the
  * previous version spent one `lstat` *and* one `realpath` on every file plus an

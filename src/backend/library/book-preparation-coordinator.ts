@@ -21,6 +21,7 @@ type Waiter = {
 
 export class BookPreparationCoordinator {
   private active: Promise<void> | null = null;
+  private readonly shutdown = new AbortController();
   private readonly singleFlights = new Map<string, Promise<void>>();
   private readonly listeners = new Set<(event: PublicPreparationEvent) => void>();
   private readonly waiters = new Map<string, Set<Waiter>>();
@@ -124,9 +125,10 @@ export class BookPreparationCoordinator {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    const cancelled = new ReaderError("CANCELLED", "Book preparation stopped.");
+    this.shutdown.abort(cancelled);
     const active = this.active;
     if (active) await active;
-    const cancelled = new ReaderError("CANCELLED", "Book preparation stopped.");
     for (const key of [...this.waiters.keys()]) {
       this.settleWaiters(key, cancelled);
     }
@@ -172,7 +174,8 @@ export class BookPreparationCoordinator {
   private async execute(bookId: string, sourceRevision: string) {
     const key = this.key(bookId, sourceRevision);
     try {
-      await this.preparation.prepare(bookId, sourceRevision);
+      this.shutdown.signal.throwIfAborted();
+      await this.preparation.prepare(bookId, sourceRevision, this.shutdown.signal);
       if (this.jobs.markReady(
         bookId,
         sourceRevision,
@@ -189,6 +192,11 @@ export class BookPreparationCoordinator {
         this.settleObsolete(key, bookId);
       }
     } catch (error) {
+      if (this.shutdown.signal.aborted) {
+        this.jobs.requeueInterrupted(bookId, sourceRevision, this.runtime.now());
+        this.settleWaiters(key, this.shutdown.signal.reason);
+        return;
+      }
       const code = this.errorCode(error);
       if (this.jobs.markError(
         bookId,
@@ -249,6 +257,7 @@ export class BookPreparationCoordinator {
   }
 
   private assertReady(bookId: string, sourceRevision: string) {
+    this.shutdown.signal.throwIfAborted();
     const current = this.jobs.get(bookId);
     if (!current) {
       throw new ReaderError("BOOK_NOT_FOUND", "The book was deleted.");

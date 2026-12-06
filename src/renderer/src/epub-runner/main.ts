@@ -4,6 +4,7 @@ import { View } from "foliate-js/view.js";
 // @ts-expect-error pinned browser module
 import { Overlayer } from "foliate-js/overlayer.js";
 import type { EpubReadingLocationV1, ReadingAppearance } from "../../../shared/contracts.js";
+import { RecordPalette, type ReadingRecordColor } from "../../../shared/reading-records.js";
 import {
   EPUB_RUNNER_VERSION, EpubRunnerIdentitySchema, parseEpubRunnerCommand,
   type EpubRunnerEventPayload,
@@ -85,7 +86,7 @@ let layoutCoordinator: LayoutTransactionCoordinator<
 let navigationQueue = Promise.resolve();
 let shellListening = false;
 let searchGeneration = 0;
-let marks: Array<{ id: string; location: EpubReadingLocationV1; endLocation?: EpubReadingLocationV1; color: "cyan" | "yellow" | "pink" }> = [];
+let marks: Array<{ id: string; location: EpubReadingLocationV1; endLocation?: EpubReadingLocationV1; color: ReadingRecordColor }> = [];
 const marksByCfi = new Map<string, (typeof marks)[number]>();
 const publicationDocuments = new Map<Document, AbortController>();
 const linkHistory = new NavigationHistory<string>(50);
@@ -355,7 +356,7 @@ async function open(bytes: ArrayBuffer, appearance: ReadingAppearance, restoreLo
   emit({ event: "phase", phase: "publication-opened" });
   view.addEventListener("draw-annotation", (event: CustomEvent<{ draw: (kind: unknown, options: unknown) => void; annotation: { value: string } }>) => {
     const mark = marksByCfi.get(event.detail.annotation.value);
-    if (mark) event.detail.draw(Overlayer.highlight, { color: { cyan: "#44cfda", yellow: "#ffde55", pink: "#f784b9" }[mark.color] });
+    if (mark) event.detail.draw(Overlayer.highlight, { color: RecordPalette[mark.color].hex });
   });
   view.addEventListener("show-annotation", (event: CustomEvent<{ value: string }>) => {
     const mark = marksByCfi.get(event.detail.value);
@@ -480,7 +481,8 @@ window.addEventListener("message", async (event) => {
   const command = parseEpubRunnerCommand(event.data, identity);
   if (!command) return;
   try {
-    if (command.command === "open") await open(command.bytes, command.appearance, command.restoreLocation, command.spine);
+    if (command.command === "reducedMotion") document.documentElement.toggleAttribute("data-reduced-motion", command.enabled);
+    else if (command.command === "open") await open(command.bytes, command.appearance, command.restoreLocation, command.spine);
     else if (command.command === "navigate") {
       await enqueueNavigation(() => command.remember ? navigateWithHistory(command.href) : navigateToHref(command.href));
     }
@@ -493,7 +495,8 @@ window.addEventListener("message", async (event) => {
     else if (command.command === "applyLayout") {
       if (activeAppearance && !layoutChanging && !appearanceChangesGeometry(activeAppearance, command.appearance)) {
         const paint = () => applyLayoutValues(command.appearance);
-        if (activeAppearance.theme !== command.appearance.theme && document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        if (activeAppearance.theme !== command.appearance.theme && document.startViewTransition
+            && !document.documentElement.hasAttribute("data-reduced-motion") && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
           const transition = document.startViewTransition(paint);
           void transition.finished.catch(() => undefined);
           await transition.updateCallbackDone;
