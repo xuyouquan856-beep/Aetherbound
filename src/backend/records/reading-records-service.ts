@@ -10,6 +10,7 @@ type RecordRow = {
   id: string; kind: ReadingRecord["kind"]; book_id: string | null;
   book_title: string; author: string | null; text: string; excerpt: string; source_url: string; note: string;
   color: ReadingRecord["color"]; location_json: string | null;
+  tags_json: string;
   location_key: string | null;
   end_location_json: string | null; enabled: number; pinned: number;
   created_at: string; updated_at: string;
@@ -20,7 +21,7 @@ function toRecord(row: RecordRow): ReadingRecord {
     id: row.id, kind: row.kind, bookId: row.book_id,
     bookTitle: row.book_title, author: row.author, text: row.text,
     excerpt: row.excerpt, sourceUrl: row.source_url,
-    note: row.note, color: row.color,
+    note: row.note, color: row.color, tags: JSON.parse(row.tags_json),
     location: row.location_json ? JSON.parse(row.location_json) : null,
     endLocation: row.end_location_json ? JSON.parse(row.end_location_json) : null,
     enabled: Boolean(row.enabled), pinned: Boolean(row.pinned),
@@ -59,6 +60,11 @@ export class ReadingRecordsService {
     const values: string[] = [];
     if (filter.bookId) { conditions.push("book_id = ?"); values.push(filter.bookId); }
     if (filter.kind) { conditions.push("kind = ?"); values.push(filter.kind); }
+    if (filter.color) { conditions.push("color = ?"); values.push(filter.color); }
+    if (filter.tag) {
+      conditions.push("EXISTS (SELECT 1 FROM json_each(reading_records.tags_json) WHERE value = ?)");
+      values.push(filter.tag);
+    }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     return (this.db.prepare(`SELECT * FROM reading_records ${where} ORDER BY created_at DESC,id DESC`)
       .all(...values) as RecordRow[]).map(toRecord);
@@ -84,7 +90,8 @@ export class ReadingRecordsService {
         author = book.author;
         for (const location of [input.location, input.endLocation]) {
           if (!location) continue;
-          if (location.format !== book.format) throw new ReaderError("INVALID_REQUEST", "Record location format does not match the book.");
+          const locatorFormat = book.format === "txt" ? "txt" : "epub";
+          if (location.format !== locatorFormat) throw new ReaderError("INVALID_REQUEST", "Record location format does not match the book.");
           // Metadata edits can keep an existing anchor to an old edition.
           if (keepsStoredLocation) continue;
           const source = this.db.prepare("SELECT 1 FROM book_sources WHERE book_id=? AND source_revision=?")
@@ -108,7 +115,8 @@ export class ReadingRecordsService {
       }
       if (!existing && input.bookId && input.kind === "quote") {
         existing = (this.db.prepare("SELECT * FROM reading_records WHERE kind='quote' AND book_id=? AND text=? AND COALESCE(location_key,'')=COALESCE(?,'') ORDER BY updated_at DESC,id DESC")
-          .all(input.bookId, input.text, locationKey) as RecordRow[]).find(row=>endpointKey(row.end_location_json)===endpointKey(endLocationJson));
+          .all(input.bookId, input.text, locationKey) as RecordRow[]).find(row =>
+          row.location_json === locationJson || endpointKey(row.end_location_json) === endpointKey(endLocationJson));
         if (existing) return toRecord(existing);
       }
       if (!existing && input.bookId && locationKey && (input.kind === "highlight" || input.kind === "note")) {
@@ -123,21 +131,22 @@ export class ReadingRecordsService {
       id = existing?.id ?? id ?? randomUUID();
       const excerpt = value.excerpt ?? existing?.excerpt ?? "";
       const sourceUrl = value.sourceUrl ?? existing?.source_url ?? "";
+      const tags = input.tags ? JSON.stringify(input.tags) : existing?.tags_json ?? "[]";
       const time = this.now().toISOString();
       if (input.kind === "quote" && input.pinned) {
         this.db.prepare("UPDATE reading_records SET pinned=0,updated_at=? WHERE kind='quote' AND pinned=1 AND id<>?")
           .run(time, id);
       }
       if (existing) {
-        this.db.prepare(`UPDATE reading_records SET kind=?,book_id=?,book_title=?,author=?,text=?,excerpt=?,source_url=?,note=?,color=?,
+        this.db.prepare(`UPDATE reading_records SET kind=?,book_id=?,book_title=?,author=?,text=?,excerpt=?,source_url=?,note=?,color=?,tags_json=?,
           location_json=?,location_key=?,end_location_json=?,enabled=?,pinned=?,updated_at=? WHERE id=?`)
-          .run(input.kind, input.bookId, title, author, input.text, excerpt, sourceUrl, input.note, input.color,
+          .run(input.kind, input.bookId, title, author, input.text, excerpt, sourceUrl, input.note, input.color, tags,
             locationJson, locationKey, endLocationJson, Number(input.enabled), Number(input.pinned), time, id);
       } else {
-        this.db.prepare(`INSERT INTO reading_records(id,kind,book_id,book_title,author,text,excerpt,source_url,note,color,
+        this.db.prepare(`INSERT INTO reading_records(id,kind,book_id,book_title,author,text,excerpt,source_url,note,color,tags_json,
           location_json,location_key,end_location_json,enabled,pinned,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .run(id, input.kind, input.bookId, title, author, input.text, excerpt, sourceUrl, input.note, input.color,
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(id, input.kind, input.bookId, title, author, input.text, excerpt, sourceUrl, input.note, input.color, tags,
             locationJson, locationKey, endLocationJson, Number(input.enabled), Number(input.pinned), time, time);
       }
       return toRecord(this.db.prepare("SELECT * FROM reading_records WHERE id=?").get(id) as RecordRow);

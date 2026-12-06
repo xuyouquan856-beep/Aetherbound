@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>EPUB Rendition</title>
     <style>html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent}body>foliate-view{display:block;width:100%;height:100%}.footnote-dialog[open]{display:flex;flex-direction:column}.footnote-dialog::backdrop{background:#08142180}.footnote-dialog button:focus-visible{outline:2px solid currentColor;outline-offset:2px}::view-transition-old(root){animation-duration:160ms}::view-transition-new(root){animation-duration:180ms}::view-transition{pointer-events:none}@media(prefers-reduced-motion:reduce){::view-transition-old(root),::view-transition-new(root){animation:none}}</style>
+    <style>
+      html:not([data-reduced-motion]) .footnote-dialog[open] { animation: footnote-in 160ms cubic-bezier(.22,1,.36,1) both; }
+      @keyframes footnote-in { from { opacity: 0; transform: translateY(4px) scale(.96); } }
+      @media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion]) .footnote-dialog[open] { animation: none; } }
+    </style>
   </head>
   <body>
     <script type="module" src="/src/epub-runner/main.ts"></script>

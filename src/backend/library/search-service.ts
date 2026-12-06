@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import type { BookFormat } from "../../shared/book-formats.js";
 
 export interface SearchResult {
   bookId: string;
@@ -11,12 +12,12 @@ export interface SearchResult {
 export class LibrarySearchService {
   constructor(private readonly db: Database.Database) {}
 
-  search(query: string, limit: number = 20, offset: number = 0): SearchResult[] {
+  search(query: string, limit: number = 20, offset: number = 0, format?: BookFormat): SearchResult[] {
     if (!query.trim()) return [];
     const safeLimit = Math.max(1, Math.min(limit, 100));
     const safeOffset = Math.max(0, offset);
-    if (isCjkShortQuery(query)) return this.likeSearch(query, safeLimit, safeOffset);
-    return this.fts5Search(query, safeLimit, safeOffset);
+    if (isCjkShortQuery(query)) return this.likeSearch(query, safeLimit, safeOffset, format);
+    return this.fts5Search(query, safeLimit, safeOffset, format);
   }
 
   indexBook(bookId: string): void {
@@ -49,26 +50,26 @@ export class LibrarySearchService {
     `);
   }
 
-  private fts5Search(query: string, limit: number, offset: number): SearchResult[] {
+  private fts5Search(query: string, limit: number, offset: number, format?: BookFormat): SearchResult[] {
     const ftsQuery = escapeFts5(query);
     const rows = this.db.prepare(`
       SELECT book_id, title, author, format,
              snippet(book_search_idx, 1, '<b>', '</b>', '...', 32) AS matchSnippet
-      FROM book_search_idx WHERE book_search_idx MATCH ?
+      FROM book_search_idx WHERE book_search_idx MATCH ? AND (? IS NULL OR format=?)
       ORDER BY rank LIMIT ? OFFSET ?
-    `).all(ftsQuery, limit, offset) as { book_id: string; title: string; author: string; format: string; matchSnippet: string }[];
+    `).all(ftsQuery, format ?? null, format ?? null, limit, offset) as { book_id: string; title: string; author: string; format: string; matchSnippet: string }[];
     return rows.map(mapRow);
   }
 
-  private likeSearch(query: string, limit: number, offset: number): SearchResult[] {
+  private likeSearch(query: string, limit: number, offset: number, format?: BookFormat): SearchResult[] {
     const pattern = `%${query}%`;
     const rows = this.db.prepare(`
       SELECT book_id, title, author, format,
              substr(title, 1, 200) AS matchSnippet
       FROM book_search_idx
-      WHERE title LIKE ? OR author LIKE ? OR aliases LIKE ? OR series_names LIKE ?
+      WHERE (title LIKE ? OR author LIKE ? OR aliases LIKE ? OR series_names LIKE ?) AND (? IS NULL OR format=?)
       ORDER BY title LIMIT ? OFFSET ?
-    `).all(pattern, pattern, pattern, pattern, limit, offset) as { book_id: string; title: string; author: string; format: string; matchSnippet: string }[];
+    `).all(pattern, pattern, pattern, pattern, format ?? null, format ?? null, limit, offset) as { book_id: string; title: string; author: string; format: string; matchSnippet: string }[];
     return rows.map(mapRow);
   }
 }

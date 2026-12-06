@@ -144,7 +144,7 @@ describe("EPUB reader shell", () => {
       Reflect.deleteProperty(URL, "revokeObjectURL");
     }
   });
-  it("loads prepared EPUB bytes by opaque identity before mounting the rendition", async () => {
+  it("starts the isolated rendition while the prepared EPUB bytes are loading", async () => {
     const readerApi = api();
     render(<ReaderView
       api={readerApi}
@@ -157,9 +157,10 @@ describe("EPUB reader shell", () => {
     />);
 
     expect(screen.getByTestId("epub-binary-loading")).toBeVisible();
+    expect(screen.getByTitle("EPUB 正文")).toBeInTheDocument();
     await waitFor(() => expect(readerApi.reader.getEpubBinary)
       .toHaveBeenCalledWith("book-1", "rev-1"));
-    expect(await screen.findByTitle("EPUB 正文")).toBeVisible();
+    await waitFor(() => expect(screen.queryByTestId("epub-binary-loading")).not.toBeInTheDocument());
   });
 
   it("forwards EPUB open phases to the application trace", async () => {

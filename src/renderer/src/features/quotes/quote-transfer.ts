@@ -1,14 +1,7 @@
-import { ReadingRecordKindSchema, SaveReadingRecordSchema, type ReadingRecord } from "../../../../shared/reading-records.js";
+import { ReadingRecordColorSchema, ReadingRecordKindSchema, SaveReadingRecordSchema, type ReadingRecord } from "../../../../shared/reading-records.js";
+export { formatRecordsJson as formatQuoteExport } from "../../../../shared/quote-markdown.js";
 
 const QuoteFileVersion = 1;
-type PortableRecord = Pick<ReadingRecord, "kind" | "text" | "author" | "bookTitle" | "excerpt" | "sourceUrl" | "note" | "color" | "enabled">;
-
-export function formatQuoteExport(records: readonly PortableRecord[]) {
-  const items = records.map(({ kind, text, author, bookTitle, excerpt, sourceUrl, note, color, enabled }) => ({
-    kind, text, author, bookTitle, work: bookTitle, excerpt, sourceUrl, url: sourceUrl, note, color, enabled,
-  }));
-  return JSON.stringify({ version: QuoteFileVersion, items }, null, 2);
-}
 
 export type ImportedQuote = {
   kind?: ReadingRecord["kind"];
@@ -16,7 +9,8 @@ export type ImportedQuote = {
   author: string;
   bookTitle: string;
   note?: string;
-  color?: "cyan" | "yellow" | "pink";
+  color?: ReadingRecord["color"];
+  tags?: string[];
   excerpt?: string;
   sourceUrl?: string;
   enabled: boolean;
@@ -53,19 +47,20 @@ export function parseQuoteImport(raw: string, existingTexts: string[]): { items:
     const bookTitle = typeof entry.bookTitle === "string" ? entry.bookTitle
       : typeof entry.work === "string" ? entry.work.trim() : "";
     const note = typeof entry.note === "string" ? entry.note : undefined;
-    const color = entry.color === "cyan" || entry.color === "yellow" || entry.color === "pink" ? entry.color : undefined;
+    const color = ReadingRecordColorSchema.safeParse(entry.color).data;
     const excerpt = typeof entry.excerpt === "string" ? entry.excerpt : undefined;
     const sourceUrl = typeof entry.sourceUrl === "string" && entry.kind !== undefined
       ? entry.sourceUrl : safeHttpUrl(entry.sourceUrl ?? entry.url);
     const enabled = kind.data === "quote" && entry.enabled !== false && (excerpt || text).length <= 220;
     const valid = SaveReadingRecordSchema.safeParse({ kind: kind.data, text, author, bookTitle, note: note ?? "",
-      excerpt, sourceUrl, color: color ?? "cyan", enabled, pinned: false, bookId: null, location: null });
+      excerpt, sourceUrl, color: color ?? "cyan", tags: entry.tags, enabled, pinned: false, bookId: null, location: null });
     const key = kind.data === "quote" ? text.trim() : JSON.stringify([kind.data, bookTitle, author, text, note ?? ""]);
     const seen = kind.data === "quote" ? seenQuotes : seenRecords;
     if (!valid.success || seen.has(key)) { skipped++; continue; }
     seen.add(key);
     items.push({ text, author, bookTitle, ...(kind.data === "quote" ? {} : { kind: kind.data }),
       ...(note !== undefined ? { note } : {}), ...(color ? { color } : {}),
+      ...(valid.data.tags?.length ? { tags: valid.data.tags } : {}),
       ...(excerpt ? { excerpt } : {}), ...(sourceUrl ? { sourceUrl } : {}),
       enabled });
   }

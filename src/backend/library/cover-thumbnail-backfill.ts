@@ -31,7 +31,7 @@ export async function backfillCoverThumbnails({
     `SELECT b.id AS id, s.source_revision AS source_revision
      FROM books b
      JOIN book_sources s ON s.book_id = b.id
-     WHERE b.format = 'epub' AND s.availability_status = 'available'
+     WHERE b.format <> 'txt' AND s.availability_status = 'available'
      ORDER BY b.created_at ASC, b.id ASC
      LIMIT ?`,
   ).all(limit) as Array<{ id: string; source_revision: string }>;

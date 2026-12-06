@@ -22,6 +22,9 @@ import { collectionImportAliasStatements } from "./migrations/015-collection-imp
 import { fastFulltextRemovalStatements } from "./migrations/016-fast-fulltext-removal.js";
 import { readingRecordStatements } from "./migrations/017-reading-records.js";
 import { bookMetadataOverrideStatements } from "./migrations/018-book-metadata-overrides.js";
+import { expandPublicationFormats } from "./migrations/022-publication-formats.js";
+import { readingRecordTagStatements } from "./migrations/023-reading-record-tags.js";
+import { bookDetailStatements } from "./migrations/024-book-details.js";
 
 export type Migration = { version: number } & (
   { statements: readonly string[] }
@@ -73,6 +76,9 @@ export const migrations: Migration[] = [
   { version: 21, statements: [
     "CREATE INDEX book_sources_current_idx ON book_sources(book_id, verified_at DESC, id ASC)",
   ] },
+  { version: 22, rebuildWithForeignKeysDisabled: expandPublicationFormats },
+  { version: 23, statements: readingRecordTagStatements },
+  { version: 24, statements: bookDetailStatements },
 ];
 
 /** Single source of truth so version assertions do not break on every migration. */

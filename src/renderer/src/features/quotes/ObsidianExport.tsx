@@ -78,6 +78,6 @@ export function ObsidianExport({ recordId, send }: Props) {
         {destination.vault && <button type="button" disabled={busy} onClick={() => setEditing(true)}>更改发送位置</button>}
       </div>
     )}
-    {status && <p role={status.error ? "alert" : "status"}>{status.message}</p>}
+    {status && <p className={status.error ? undefined : "reader-action-toast"} role={status.error ? "alert" : "status"}>{status.message}</p>}
   </section>;
 }

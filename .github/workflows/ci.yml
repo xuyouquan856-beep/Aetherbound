@@ -37,3 +37,10 @@ jobs:
           tests/e2e/reader-layout.e2e.ts
       - name: Verify external open workflows
         run: pnpm exec playwright test tests/e2e/external-open.e2e.ts
+      - name: Verify Phase 2 desktop workflows
+        run: >-
+          pnpm exec playwright test
+          tests/e2e/phase-2a-motion.e2e.ts
+          tests/e2e/phase-2b-companion.e2e.ts
+          tests/e2e/phase-2d-statistics.e2e.ts
+          tests/e2e/select-menus.e2e.ts

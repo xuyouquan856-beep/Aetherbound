@@ -20,6 +20,9 @@ import type {
   CollectionDetails,
   CollectionMembership,
   CollectionSummary,
+  LibraryBatchTagsRequest,
+  LibraryDuplicateGroup,
+  LibraryMergeDuplicatesRequest,
 } from "../../../../shared/contracts.js";
 import type { ReaderNoticeModel } from "../../errors/public-error.js";
 import { InlineNotice } from "../../components/InlineNotice.js";
@@ -34,6 +37,8 @@ import {
 import { ProgressiveBookGrid } from "./ProgressiveBookGrid.js";
 import { useShelfViewPreferences } from "./shelf-preferences.js";
 import { RemoveBooksDialog } from "./RemoveBooksDialog.js";
+import { BookFormats } from "../../../../shared/book-formats.js";
+import { BookTagsDialog, DuplicateBooksDialog } from "./BookManagementDialogs.js";
 
 type AllBooksViewProps = {
   books: BookSummary[];
@@ -51,6 +56,10 @@ type AllBooksViewProps = {
   onGetMemberships(bookIds: string[]): Promise<CollectionMembership[]>;
   onCreateCollection(name: string): Promise<CollectionDetails>;
   onAddBooksToCollection(collectionId: string, bookIds: string[]): Promise<CollectionDetails>;
+  onRemoveBooksFromCollection?(collectionId: string, bookIds: string[]): Promise<CollectionDetails>;
+  onUpdateBookTags?(request: LibraryBatchTagsRequest): Promise<void>;
+  onListDuplicates?(): Promise<LibraryDuplicateGroup[]>;
+  onMergeDuplicates?(request: LibraryMergeDuplicatesRequest): Promise<void>;
 };
 
 export function AllBooksView({
@@ -69,11 +78,17 @@ export function AllBooksView({
   onGetMemberships,
   onCreateCollection,
   onAddBooksToCollection,
+  onRemoveBooksFromCollection,
+  onUpdateBookTags,
+  onListDuplicates,
+  onMergeDuplicates,
 }: AllBooksViewProps) {
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [removal, setRemoval] = useState<{ id: string; bookIds: string[] } | null>(null);
-  const [organizing, setOrganizing] = useState(false);
+  const [organizing, setOrganizing] = useState<"add" | "remove" | null>(null);
+  const [tagging, setTagging] = useState(false);
+  const [checkingDuplicates, setCheckingDuplicates] = useState(false);
   // Persisted so leaving and re-entering 全部书籍 keeps the chosen view.
   const {
     displayMode,
@@ -139,7 +154,8 @@ export function AllBooksView({
   function finishEditing() {
     setSelected(new Set());
     setRemoval(null);
-    setOrganizing(false);
+    setOrganizing(null);
+    setTagging(false);
     setEditing(false);
   }
 
@@ -165,6 +181,9 @@ export function AllBooksView({
             {books.length > 0 && !editing && <div className="library-intro__actions" role="group" aria-label="书架管理">
               {onNavigateUnorganized && <button className="button" type="button" onClick={onNavigateUnorganized} disabled={busy}>
                 <Stack size={17} />整理系列
+              </button>}
+              {onListDuplicates && onMergeDuplicates && <button className="button" type="button" onClick={() => setCheckingDuplicates(true)} disabled={busy}>
+                查找重复书目
               </button>}
               <button className="button library-edit-button" type="button" onClick={() => setEditing(true)} disabled={busy}>
                 <PencilSimple size={17} />编辑书架
@@ -203,8 +222,7 @@ export function AllBooksView({
                 <option value="unread">未读</option>
                 <option value="reading">阅读中</option>
                 <option value="finished">已读完</option>
-                <option value="epub">EPUB</option>
-                <option value="txt">TXT</option>
+                {BookFormats.map(format => <option key={format} value={format}>{format.toUpperCase()}</option>)}
               </select>
             </label>
             <div className="library-quick-filters" role="group" aria-label="格式与星标筛选">
@@ -307,9 +325,11 @@ export function AllBooksView({
                 </button>
               </>
             )}
-            <button className="button" type="button" onClick={() => setOrganizing(true)} disabled={busy || selectedIds.length === 0}>
+            <button className="button" type="button" onClick={() => setOrganizing("add")} disabled={busy || selectedIds.length === 0}>
               <FolderPlus size={17} />加入珍藏
             </button>
+            {onRemoveBooksFromCollection && <button className="button" type="button" onClick={() => setOrganizing("remove")} disabled={busy || selectedIds.length === 0 || !collections.length}>移出珍藏</button>}
+            {onUpdateBookTags && <button className="button" type="button" onClick={() => setTagging(true)} disabled={busy || selectedIds.length === 0}>批量标签</button>}
             <button className="button button--danger" type="button" onClick={() => setRemoval({ id: crypto.randomUUID(), bookIds: selectedIds })} disabled={busy || selectedIds.length === 0}>
               <Trash size={17} />移出书架
             </button>
@@ -377,10 +397,14 @@ export function AllBooksView({
           onGetMemberships={onGetMemberships}
           onCreateCollection={onCreateCollection}
           onAddBooks={onAddBooksToCollection}
-          onCancel={() => setOrganizing(false)}
+          onRemoveBooks={organizing === "remove" ? onRemoveBooksFromCollection : undefined}
+          onCancel={() => setOrganizing(null)}
           onDone={finishEditing}
         />
       )}
+      {tagging && onUpdateBookTags && <BookTagsDialog bookIds={selectedIds} onApply={onUpdateBookTags} onClose={() => setTagging(false)} />}
+      {checkingDuplicates && onListDuplicates && onMergeDuplicates && <DuplicateBooksDialog books={books}
+        onList={onListDuplicates} onMerge={onMergeDuplicates} onClose={() => setCheckingDuplicates(false)} />}
     </section>
   );
 }

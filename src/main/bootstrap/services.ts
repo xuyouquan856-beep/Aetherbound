@@ -36,20 +36,36 @@ import { quickFingerprint, fullContentHash } from "../../backend/library/fingerp
 import { coverThumbnailer } from "../covers/cover-thumbnail.js";
 import { moveFileToRecycleBin } from "../trash/recycle-bin.js";
 import { recycleManagedFile } from "../../backend/library-scan/recycle-file.js";
+import { runLegacyPublicationTask } from "../run-legacy-publication-task.js";
+import {
+  runEpubPrepareTask,
+  runIndexExtractionTask,
+  runPreparedPublicationInspectTask,
+  runScanMetadataTask,
+  runTxtAdmissionTask,
+  runTxtOpenTask,
+} from "../run-reader-compute-task.js";
 
 export function createServices(dataRoot: string) {
   const opened = openDatabase(dataRoot);
-  const library = new LibraryService(opened.db, opened.dataRoot, coverThumbnailer);
+  const preparationCompute = { preparePublication: runEpubPrepareTask, inspectPublication: runPreparedPublicationInspectTask };
+  const library = new LibraryService(opened.db, opened.dataRoot, coverThumbnailer, runLegacyPublicationTask, {
+    ...preparationCompute,
+    openTxt: runTxtOpenTask,
+    inspectTxt: runTxtAdmissionTask,
+  });
   const epubBinary = new PreparedEpubBinaryService(
     (bookId, sourceRevision) =>
       library.getPreparedEpubPath(bookId, sourceRevision),
   );
-  const admission = new LibraryAdmissionService(opened.db);
+  const admission = new LibraryAdmissionService(opened.db, { inspectTxt: runTxtAdmissionTask });
   const preparationJobs = new BookPreparationJobRepository(opened.db);
   const preparations = new BookPreparationCoordinator(
     preparationJobs,
     new EpubPreparationService(opened.db, opened.dataRoot, {
       createCoverThumbnail: coverThumbnailer,
+      prepareLegacy: runLegacyPublicationTask,
+      ...preparationCompute,
     }),
   );
   const textIndexer = new TextIndexer(
@@ -58,6 +74,7 @@ export function createServices(dataRoot: string) {
       opened.db,
       (bookId, sourceRevision) =>
         library.getPreparedEpubPath(bookId, sourceRevision),
+      runIndexExtractionTask,
     ),
   );
   preparations.subscribe((event) => {
@@ -108,12 +125,17 @@ function createScanServices(
   const inventory = new FileInventoryRepository(db);
   const findings = new ScanFindingRepository(db);
   const operations = new ScanOperationRepository(db);
+  const lightweightMetadata = new LightweightMetadataExtractor();
 
   const jobs = new ScanJobService({
     roots,
     inventory,
     jobs: new ScanJobRepository(db),
-    metadataExtractor: new LightweightMetadataExtractor(),
+    metadataExtractor: {
+      extract: (input, signal) => input.format === "epub"
+        ? runScanMetadataTask(input, signal)
+        : lightweightMetadata.extract(input),
+    },
     resolutionService: new LocalResolutionService(db),
     loadLibraryLinks: () => loadLibraryLinks(db),
     // The folder the user last chose. Null until they pick one, which the service

@@ -13,6 +13,11 @@ it("takes absolute supported book paths and exact record links in argument order
   ])).toEqual([{ kind: "file", path, format: "epub" }, { kind: "record", id }]);
 });
 
+it.each(["azw3", "mobi", "fb2"])("accepts %s paths in Windows Open with arguments", (format) => {
+  const path = resolve(`测试图书.${format.toUpperCase()}`);
+  expect(parseExternalOpenArguments([path])).toEqual([{ kind: "file", path, format }]);
+});
+
 it("retains a cold-open result across renderer reload and resumes in arrival order", async () => {
   let finishFirst!: () => void;
   const firstImport = new Promise<void>(resolve => { finishFirst = resolve; });

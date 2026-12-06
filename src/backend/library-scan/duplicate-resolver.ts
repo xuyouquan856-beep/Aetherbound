@@ -1,6 +1,6 @@
 export type DuplicateCandidate = {
   inventoryId: string;
-  format: "txt" | "epub";
+  format: import("../../shared/book-formats.js").BookFormat;
   relativePath: string;
   absolutePath: string;
   fileSize: number;

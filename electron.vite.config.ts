@@ -8,6 +8,8 @@ export default defineConfig({
     build: { rollupOptions: { input: {
       index: resolve("src/main/index.ts"),
       "backup-task": resolve("src/main/backup-task.ts"),
+      "legacy-publication-task": resolve("src/main/legacy-publication-task.ts"),
+      "reader-compute-task": resolve("src/main/reader-compute-task.ts"),
     } } },
   },
   preload: {

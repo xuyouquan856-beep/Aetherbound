@@ -1,10 +1,13 @@
 import type Database from "better-sqlite3";
+import { DefaultTxtPreferences, TxtPreferencesSchema, type TxtPreferences } from "../../shared/txt-chapter-rule.js";
 import { TxtEncodings, type TxtEncoding } from "../../shared/txt-encodings.js";
 import {
   DefaultReaderShortcutProfile,
   DefaultReadingAppearance,
   ReaderShortcutProfileSchema,
   ReadingAppearanceSchema,
+  ReducedMotionSchema,
+  CompanionPreferencesSchema, DefaultCompanionPreferences, type CompanionPreferences,
   type ReaderShortcutProfileV1,
   type ReadingAppearance,
 } from "../../shared/contracts.js";
@@ -33,6 +36,27 @@ export class SettingsRepository {
   getAppearance(): ReadingAppearance {
     const parsed = ReadingAppearanceSchema.safeParse(this.read("readingAppearance"));
     return parsed.success ? parsed.data : DefaultReadingAppearance;
+  }
+
+  getReducedMotion(): boolean {
+    return this.read("reducedMotion") === true;
+  }
+
+  getCompanion(): CompanionPreferences {
+    const result = CompanionPreferencesSchema.safeParse(this.read("companionWindow"));
+    return result.success ? result.data : DefaultCompanionPreferences;
+  }
+
+  saveCompanion(value: CompanionPreferences): CompanionPreferences {
+    const parsed = CompanionPreferencesSchema.parse(value);
+    this.write("companionWindow", parsed);
+    return parsed;
+  }
+
+  saveReducedMotion(value: boolean): boolean {
+    const valid = ReducedMotionSchema.parse(value);
+    this.write("reducedMotion", valid);
+    return valid;
   }
 
   saveAppearance(value: ReadingAppearance): ReadingAppearance {
@@ -64,6 +88,20 @@ export class SettingsRepository {
 
   saveTxtEncoding(sourceRevision: string, encoding: TxtEncoding) {
     this.write(`txtEncoding:${sourceRevision}`, encoding);
+  }
+
+  getTxtPreferences(bookId?: string): TxtPreferences | null {
+    const result = TxtPreferencesSchema.safeParse(this.read(bookId ? `txtPreferences:${bookId}` : "txtPreferences"));
+    return result.success ? result.data : bookId ? null : DefaultTxtPreferences;
+  }
+
+  saveTxtPreferences(bookId: string | undefined, value: TxtPreferences | null) {
+    const key = bookId ? `txtPreferences:${bookId}` : "txtPreferences";
+    if (value === null) {
+      this.db.prepare("DELETE FROM settings WHERE key=?").run(key);
+      return;
+    }
+    this.write(key, TxtPreferencesSchema.parse(value));
   }
 
   saveManagedFolderPath(value: string) {

@@ -1,12 +1,13 @@
 import { useState, useCallback, useMemo, useRef, useEffect, type ReactNode } from "react";
 import type { ReaderExtrasApi, IndexOverview } from "../../../../shared/reader-extras.js";
 import type { BookSummary, FulltextSearchResult } from "../../../../shared/contracts.js";
+import { BookFormats, type BookFormat } from "../../../../shared/book-formats.js";
 
 type Props = {
   active?: boolean;
   extras?: ReaderExtrasApi;
   books?: BookSummary[];
-  onSearch(query: string, offset?: number): Promise<FulltextSearchResult[]>;
+  onSearch(query: string, offset?: number, format?: BookFormat): Promise<FulltextSearchResult[]>;
   onOpenBook(bookId: string): void;
   onOpenResult?(result: FulltextSearchResult, query: string): void;
 };
@@ -47,6 +48,8 @@ export function FulltextSearchPage({ active = true, books = [], extras, onSearch
   }, [extras, active]);
   const pageSize = 20;
   const [query, setQuery] = useState("");
+  const [format, setFormat] = useState<BookFormat | "">("");
+  const [submittedFormat, setSubmittedFormat] = useState<BookFormat | "">("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [results, setResults] = useState<FulltextSearchResult[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -66,8 +69,9 @@ export function FulltextSearchPage({ active = true, books = [], extras, onSearch
     setResults([]);
     setHasMore(false);
     setSubmittedQuery(trimmed);
+    setSubmittedFormat(format);
     try {
-      const r = await onSearch(trimmed);
+      const r = await (format ? onSearch(trimmed, 0, format) : onSearch(trimmed));
       if (requestId.current !== currentRequest) return;
       setResults(r);
       setHasMore(r.length === pageSize);
@@ -79,7 +83,7 @@ export function FulltextSearchPage({ active = true, books = [], extras, onSearch
     } finally {
       if (requestId.current === currentRequest) setSearching(false);
     }
-  }, [query, onSearch]);
+  }, [query, format, onSearch]);
 
   const loadMore = useCallback(async () => {
     if (searching || !hasMore || !submittedQuery) return;
@@ -87,7 +91,9 @@ export function FulltextSearchPage({ active = true, books = [], extras, onSearch
     setSearching(true);
     setError(null);
     try {
-      const next = await onSearch(submittedQuery, results.length);
+      const next = await (submittedFormat
+        ? onSearch(submittedQuery, results.length, submittedFormat)
+        : onSearch(submittedQuery, results.length));
       if (requestId.current !== currentRequest) return;
       setResults((current) => [...current, ...next]);
       setHasMore(next.length === pageSize);
@@ -97,7 +103,7 @@ export function FulltextSearchPage({ active = true, books = [], extras, onSearch
     } finally {
       if (requestId.current === currentRequest) setSearching(false);
     }
-  }, [hasMore, onSearch, results.length, searching, submittedQuery]);
+  }, [hasMore, onSearch, results.length, searching, submittedQuery, submittedFormat]);
 
   return (
     <section className="page fulltext-search-page" aria-labelledby="fulltext-title">
@@ -126,6 +132,10 @@ export function FulltextSearchPage({ active = true, books = [], extras, onSearch
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && handleSearch()}
         />
+        <select aria-label="全文搜索格式" value={format} onChange={event => setFormat(event.target.value as BookFormat | "")}>
+          <option value="">全部格式</option>
+          {BookFormats.map(value => <option key={value} value={value}>{value.toUpperCase()}</option>)}
+        </select>
         <button className="button button--primary" onClick={handleSearch} disabled={searching || !query.trim()}>
           {searching ? "搜索中..." : "搜索"}
         </button>

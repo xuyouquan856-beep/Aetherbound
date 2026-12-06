@@ -80,7 +80,7 @@ const EMPTY_SERIES_CONTEXT: SeriesContext = {
 };
 
 /** Files resolved from inventory ids, in the order the caller gave them. */
-export type ResolvedImportFile = { inventoryId: string; path: string; format: "txt" | "epub" };
+export type ResolvedImportFile = { inventoryId: string; path: string; format: import("../../shared/book-formats.js").BookFormat };
 
 /**
  * Everything the review screen does: read the state of a scanned folder, and carry out

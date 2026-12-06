@@ -49,6 +49,7 @@ type Props = {
   onShortcutsChange(next: ReaderShortcutProfileV1): void;
   active?: boolean;
   titleBarVisible?: boolean;
+  reducedMotion?: boolean;
   onReady?(): void;
   onOpenError?(error: ReaderNoticeModel): void;
   onOpenPhase?(phase: "rendition-mounted" | EpubRunnerPhase): void;
@@ -360,6 +361,7 @@ function flattenToc(
 }
 
 function EpubReaderView({
+  reducedMotion = false,
   runtime,
   api,
   details,
@@ -535,28 +537,28 @@ function EpubReaderView({
             <InlineNotice notice={error} />
           </div>
         )}
-        {publicationBytes
-          ? <EpubRendition
-              ref={rendition}
-              publication={details.publication}
-              publicationBytes={publicationBytes}
-              appearance={layoutAppearance}
-              restoreLocation={details.savedLocation}
-              onReady={handleReady}
-              onSelection={tools.setSelection}
-              onContentClick={tools.toggleToolbar}
-              onMarkClick={tools.onMarkClick}
-              onPhase={onOpenPhase}
-              onLocation={handleLocation}
-              onError={handleRunnerError}
-              onKeystroke={handleRenditionKeystroke}
-              onHistoryState={setHistoryState}
-              onUserInput={autoScroll.pause}
-            />
-          : !error && <div
-              className="reader-message"
-              data-testid="epub-binary-loading"
-            >正在载入正文</div>}
+        <EpubRendition
+          reducedMotion={reducedMotion}
+          ref={rendition}
+          publication={details.publication}
+          publicationBytes={publicationBytes}
+          appearance={layoutAppearance}
+          restoreLocation={details.savedLocation}
+          onReady={handleReady}
+          onSelection={tools.setSelection}
+          onContentClick={tools.toggleToolbar}
+          onMarkClick={tools.onMarkClick}
+          onPhase={onOpenPhase}
+          onLocation={handleLocation}
+          onError={handleRunnerError}
+          onKeystroke={handleRenditionKeystroke}
+          onHistoryState={setHistoryState}
+          onUserInput={autoScroll.pause}
+        />
+        {!publicationBytes && !error && <div
+          className="reader-message reader-message--overlay"
+          data-testid="epub-binary-loading"
+        >正在载入正文</div>}
       </section>
       <div
         className="reader-brightness-layer"

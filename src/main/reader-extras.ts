@@ -9,6 +9,7 @@ import type Database from "better-sqlite3";
 import { ReadingAppearanceSchema } from "../shared/contracts.js";
 import { FontEntrySchema, type DictionaryEntry, type FontEntry } from "../shared/reader-extras.js";
 import { ReaderError } from "../shared/errors.js";
+import { splitReadingTime } from "../backend/sessions/reading-analytics.js";
 
 const run = promisify(execFile);
 const PresetSchema = z.object({ name: z.string().min(1).max(40), appearance: ReadingAppearanceSchema }).strict();
@@ -137,16 +138,19 @@ export class ReaderExtrasService {
   }
 
   recordTime(bookId: string, sessionId: string, seconds: number) {
-    if (!this.db.prepare("SELECT 1 FROM reading_sessions WHERE id=? AND book_id=?").get(sessionId, bookId)) return;
-    const day = new Date().toLocaleDateString("sv-SE");
-    const key = `readingTime:${day}`;
+    const session = this.db.prepare("SELECT state, ended_at FROM reading_sessions WHERE id=? AND book_id=?").get(sessionId, bookId) as { state: string; ended_at: string | null } | undefined;
+    if (!session || (session.state !== "open" && session.state !== "closed")) return;
+    const end = new Date(session.ended_at ?? Date.now());
     this.db.transaction(() => {
       const cursorKey = `readingTimeCursor:${sessionId}`;
       const previous = z.number().nonnegative().parse(this.read(cursorKey) ?? 0);
       if (seconds <= previous) return;
-      const values = Object.assign(Object.create(null) as Record<string, number>, z.record(z.string(), z.number().nonnegative()).parse(this.read(key) ?? {}));
-      values[bookId] = (values[bookId] ?? 0) + Math.min(60, seconds - previous);
-      this.write(key, values);
+      for (const day of splitReadingTime(end, Math.min(60, seconds - previous))) {
+        const key = `readingTime:${day.date}`;
+        const values = Object.assign(Object.create(null) as Record<string, number>, z.record(z.string(), z.number().nonnegative()).parse(this.read(key) ?? {}));
+        values[bookId] = (values[bookId] ?? 0) + day.seconds;
+        this.write(key, values);
+      }
       this.write(cursorKey, seconds);
     })();
   }

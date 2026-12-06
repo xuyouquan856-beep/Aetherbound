@@ -13,7 +13,7 @@ import {
   Export,
   Quotes,
 } from "@phosphor-icons/react";
-import type { ReadingRecord } from "../../../../shared/reading-records.js";
+import { ReadingRecordColorSchema, RecordPalette, type ReadingRecord } from "../../../../shared/reading-records.js";
 import type { ReaderWorkspace } from "./useReaderWorkspace.js";
 import {
   groupAnnotations,
@@ -147,7 +147,7 @@ export function ReaderRecordsPanel({
           ? noteGroups
           : annotations;
   const visible = source.filter(({ record, previous }) =>
-    `${record.text} ${record.note} ${previous.map((item) => item.note).join(" ")}`
+    `${record.text} ${record.note} ${record.tags?.join(" ") ?? ""} ${previous.map((item) => item.note).join(" ")}`
       .toLocaleLowerCase()
       .includes(filter.toLocaleLowerCase()),
   );
@@ -177,7 +177,7 @@ export function ReaderRecordsPanel({
       location: record.location!,
       endLocation: record.endLocation ?? undefined,
       rect: { x: 0, y: 0, width: 0, height: 0 },
-    });
+    }, record.tags);
   const label =
     panel === "search"
       ? "书内搜索"
@@ -511,11 +511,7 @@ export function ReaderRecordsPanel({
                               value={record.color}
                               placeholder="颜色"
                               disabled={t.busy}
-                              options={[
-                                { value: "cyan", label: "冰蓝" },
-                                { value: "yellow", label: "浅金" },
-                                { value: "pink", label: "樱粉" },
-                              ]}
+                              options={ReadingRecordColorSchema.options.map(value => ({ value, label: RecordPalette[value].label }))}
                               onChange={(value) =>
                                 void t.update(record, {
                                   color: value as ReadingRecord["color"],

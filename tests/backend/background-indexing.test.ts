@@ -44,6 +44,20 @@ function seed(bookId: string, revision: string, prepared = true) {
 }
 
 describe("background full-text indexing", () => {
+  it("aborts active extraction at shutdown and leaves it restartable", async () => {
+    seed("book-active", "revision-active");
+    const started = deferred();
+    const indexer = new TextIndexer(db, async function* (_id, _revision, signal) {
+      started.resolve();
+      await new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    });
+    indexer.enqueue("book-active");
+    await started.promise;
+    await indexer.stop();
+    expect(indexer.getIndexState("book-active")?.state).toBe("pending");
+  }, 1000);
   it("enqueue returns immediately and limits extraction concurrency to two", async () => {
     for (const id of ["book-a", "book-b", "book-c"]) seed(id, `revision-${id}`);
     const gates = new Map([

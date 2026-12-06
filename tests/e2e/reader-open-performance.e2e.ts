@@ -40,6 +40,8 @@ test("cold and warm EPUB open remain flash-free within their performance budgets
     const { page } = launched;
     const openButton = page.getByRole("button", { name: "打开《EPUB 验收书》" });
 
+    await expect(page.locator("[data-reader-phase]")).toHaveAttribute("data-reader-phase", "library");
+
     await page.evaluate(() => {
       const state = {
         startedAt: null as number | null,

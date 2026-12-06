@@ -136,6 +136,14 @@ export class BookPreparationJobRepository {
     return result.changes === 1;
   }
 
+  requeueInterrupted(bookId: string, sourceRevision: string, now: string): void {
+    this.db.prepare(`
+      UPDATE book_preparation_jobs
+      SET state = 'queued', updated_at = ?, started_at = NULL, completed_at = NULL
+      WHERE book_id = ? AND source_revision = ? AND state = 'preparing'
+    `).run(now, bookId, sourceRevision);
+  }
+
   markError(
     bookId: string,
     sourceRevision: string,

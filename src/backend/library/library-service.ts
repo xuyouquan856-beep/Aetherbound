@@ -4,6 +4,7 @@ import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/pro
 import { dirname, extname, join } from "node:path";
 import { SettingsRepository } from "../storage/settings-repository.js";
 import type { TxtEncoding } from "../../shared/txt-encodings.js";
+import type { BookFormat } from "../../shared/book-formats.js";
 import type Database from "better-sqlite3";
 import {
   ControlledCoverUrlSchema,
@@ -11,19 +12,27 @@ import {
   PublicationViewSchema,
   type BookSummary,
   type ChapterContent,
+  type LibraryUpdateBookRequest,
   type PublicationView,
 } from "../../shared/contracts.js";
 import { ReaderError, type ReaderErrorCode } from "../../shared/errors.js";
+import { TagsSchema } from "../../shared/tags.js";
 import { openTxt } from "../../formats/txt/adapter.js";
 import { EpubBookFormatAdapter } from "../../formats/epub/adapter.js";
+import { detectRasterCoverMediaType, MAX_EPUB_COVER_BYTES } from "../../formats/epub/cover.js";
+import { EpubPolicyError } from "../../formats/epub/errors.js";
 import { BookRepository } from "../storage/book-repository.js";
 import { BookPreparationJobRepository } from "./book-preparation-job-repository.js";
+import { CollectionService } from "./collection-service.js";
+import { LibrarySearchService } from "./search-service.js";
 import {
   COVER_THUMBNAIL_FILE,
   EpubPreparationService,
   type CoverThumbnailer,
+  type EpubPreparationRuntime,
+  type LegacyPublicationPreparer,
 } from "./epub-preparation-service.js";
-import { LibraryAdmissionService } from "./library-admission-service.js";
+import { LibraryAdmissionService, type TxtAdmissionInspector } from "./library-admission-service.js";
 async function isRegularFile(path: string | null) {
   if (!path) return false;
   try {
@@ -39,6 +48,17 @@ import type { SourceRecord } from "../storage/book-repository.js";
 
 function readerErrorCode(code: import("../../formats/epub/errors.js").AdapterErrorCode): ReaderErrorCode {
   return code === "UNSUPPORTED_FORMAT" ? "FORMAT_NOT_SUPPORTED" : code;
+}
+
+type LibraryCompute = Partial<Pick<EpubPreparationRuntime, "prepareEpub" | "inspectPublication" | "preparePublication">> & {
+  openTxt?: typeof openTxt;
+  inspectTxt?: TxtAdmissionInspector;
+};
+
+function validateTags(tags: string[]): string[] {
+  const parsed = TagsSchema.safeParse(tags);
+  if (!parsed.success) throw new ReaderError("INVALID_REQUEST", "标签格式无效，或标签数量超过 24 个。");
+  return parsed.data;
 }
 
 export class LibraryService {
@@ -69,6 +89,7 @@ export class LibraryService {
   private listBooksInFlight: Promise<BookSummary[]> | null = null;
   private cachedTxtDocument: {
     bookId: string;
+    preferencesKey: string;
     sourceRevision: string;
     quickFingerprint: string;
     fileSize: number;
@@ -79,6 +100,8 @@ export class LibraryService {
     private readonly db: Database.Database,
     private readonly dataRoot?: string,
     private readonly createCoverThumbnail?: CoverThumbnailer,
+    private readonly prepareLegacy?: LegacyPublicationPreparer,
+    private readonly compute: LibraryCompute = {},
   ) {
     this.books = new BookRepository(db);
     const profile = dataRoot ?? (db.name === ":memory:" ? undefined : dirname(db.name));
@@ -130,12 +153,13 @@ export class LibraryService {
   }
 
   /** Any mutation that can add or change a book must drop the coalesced list. */
-  private invalidateBookList() {
+  invalidateBookList() {
     this.listBooksInFlight = null;
   }
 
   async importTxt(path: string, targetBookId?: string, encoding?: TxtEncoding): Promise<BookSummary> {
-    const book = await new LibraryAdmissionService(this.db).admitTxt(path, targetBookId, encoding);
+    const book = await new LibraryAdmissionService(this.db, { inspectTxt: this.compute.inspectTxt })
+      .admitTxt(path, targetBookId, encoding);
     this.forgetCover(book.id);
     this.invalidateBookList();
     return this.presentBook(book);
@@ -164,7 +188,7 @@ export class LibraryService {
     }
     const placeholders = uniqueIds.map(() => "?").join(",");
     const existing = this.db.prepare(`SELECT id,format FROM books WHERE id IN (${placeholders})`)
-      .all(...uniqueIds) as Array<{ id: string; format: "txt" | "epub" }>;
+      .all(...uniqueIds) as Array<{ id: string; format: BookFormat }>;
     if (!existing.length) return { removed: 0 };
 
     let removed: typeof existing = existing;
@@ -212,6 +236,7 @@ export class LibraryService {
             AND EXISTS (SELECT 1 FROM book_sources WHERE book_id = books.id AND id = ?
               AND source_path = ? AND source_revision = ? AND full_content_hash = ?)`)
               .run(book.id, source.id, source.sourcePath, source.sourceRevision, source.fullContentHash);
+            if (result.changes === 1) new LibrarySearchService(this.db).removeBook(book.id);
             if (recycledEntry) this.recycleJournal!.commit(recycledEntry);
             return result;
           })();
@@ -227,6 +252,7 @@ export class LibraryService {
       }
     } else {
       this.db.transaction(() => {
+        this.db.prepare(`DELETE FROM book_search_idx WHERE book_id IN (${placeholders})`).run(...uniqueIds);
         this.db.prepare(`DELETE FROM books WHERE id IN (${placeholders})`).run(...uniqueIds);
       })();
     }
@@ -236,7 +262,7 @@ export class LibraryService {
     if (this.dataRoot) {
       const cacheRoot = join(this.dataRoot, "publications");
       const cacheDirectories = removed
-        .filter(book => book.format === "epub" && OpaqueBookIdSchema.safeParse(book.id).success)
+        .filter(book => book.format !== "txt" && OpaqueBookIdSchema.safeParse(book.id).success)
         .map(book => join(cacheRoot, book.id));
       // Prepared EPUBs can contain many files. Cache cleanup is independent of
       // removing the library record and must not hold the confirmation dialog.
@@ -296,14 +322,20 @@ export class LibraryService {
     }
 
     try {
-      const result = await new EpubPreparationService(
+      await new EpubPreparationService(
         this.db,
         this.dataRoot,
-        this.createCoverThumbnail ? { createCoverThumbnail: this.createCoverThumbnail } : {},
+        {
+          createCoverThumbnail: this.createCoverThumbnail,
+          prepareLegacy: this.prepareLegacy,
+          prepareEpub: this.compute.prepareEpub,
+          inspectPublication: this.compute.inspectPublication,
+          preparePublication: this.compute.preparePublication,
+        },
       ).prepare(book.id, source.sourceRevision);
       jobs.markReady(book.id, source.sourceRevision, new Date().toISOString());
       this.forgetCover(book.id);
-      return this.presentBook(result.book);
+      return this.getBook(book.id);
     } catch (error) {
       const code = error instanceof ReaderError ? error.code : "INVALID_PACKAGE";
       jobs.markError(book.id, source.sourceRevision, code, new Date().toISOString());
@@ -324,13 +356,13 @@ export class LibraryService {
     const source = this.books.getSourceForBook(bookId);
     if (!source || source.sourceRevision !== sourceRevision) return null;
     const book = this.books.getBook(bookId);
-    return book?.format === "epub" ? this.preparedResourcePath(bookId, sourceRevision, resource) : null;
+    return book && book.format !== "txt" ? this.preparedResourcePath(bookId, sourceRevision, resource) : null;
   }
 
   async readPublication(bookId: string) {
     let source = this.getSourceForBook(bookId);
     const book = this.books.getBook(bookId);
-    if (book?.format !== "epub") throw new ReaderError("FORMAT_NOT_SUPPORTED", "这不是 EPUB 书目。");
+    if (!book || book.format === "txt") throw new ReaderError("FORMAT_NOT_SUPPORTED", "这本书没有电子书出版物缓存。");
     const facts = await quickFingerprint(source.sourcePath).catch(() => null);
     if (!facts) throw new ReaderError("SOURCE_UNAVAILABLE", "EPUB 源文件不可用。");
     if (facts.fingerprint !== source.quickFingerprint || facts.fileSize !== source.fileSize || facts.modifiedAt !== source.modifiedAt) {
@@ -344,6 +376,16 @@ export class LibraryService {
       .then((value) => PublicationViewSchema.safeParse(JSON.parse(value)))
       .catch(() => null);
     if (cached?.success) return cached.data;
+    if (this.compute.inspectPublication) {
+      try {
+        const { publication } = await this.compute.inspectPublication(cachePath, bookId, source.sourceRevision);
+        await this.writePublicationMetadata(publication);
+        return publication;
+      } catch (error) {
+        if (error instanceof EpubPolicyError) throw new ReaderError(readerErrorCode(error.code), error.message);
+        throw error;
+      }
+    }
     const adapter = new EpubBookFormatAdapter(async () => new Uint8Array(await readFile(cachePath)));
     const opened = await adapter.openSource({ bookId, sourceRevision: source.sourceRevision });
     await adapter.close();
@@ -358,27 +400,85 @@ export class LibraryService {
     return this.presentBook(book);
   }
 
-  updateBookMetadata(bookId: string, input: { title: string; author: string | null }): BookSummary {
-    const existing = this.books.getBook(bookId);
-    if (!existing) throw new ReaderError("BOOK_NOT_FOUND", "找不到要修改的书目。");
+  updateBookMetadata(bookId: string, input: Omit<LibraryUpdateBookRequest, "bookId">): BookSummary {
     const nextTitle = input.title.trim();
     if (!nextTitle) throw new ReaderError("INVALID_REQUEST", "书名不能为空。");
     const nextAuthor = input.author?.trim() ? input.author.trim() : null;
+    const seriesName = input.seriesName?.trim() || null;
+    const tags = input.tags === undefined ? undefined : validateTags(input.tags);
     const now = new Date().toISOString();
     this.db.transaction(() => {
+      const existing = this.getBookForEdit(bookId);
       this.books.keepEditedMetadata(bookId, existing.title !== nextTitle, existing.author !== nextAuthor);
       this.db.prepare("UPDATE books SET title=?, author=?, updated_at=? WHERE id=?")
         .run(nextTitle, nextAuthor, now, bookId);
+      if (input.seriesName !== undefined) this.updatePrimarySeries(bookId, seriesName);
+      if (tags !== undefined) this.books.setTags(bookId, tags);
+      new LibrarySearchService(this.db).indexBook(bookId);
       try {
         this.db.prepare("UPDATE reading_records SET book_title=?, author=? WHERE book_id=?")
           .run(nextTitle, nextAuthor, bookId);
       } catch {
         // reading_records table is optional in older test schemas
       }
-    })();
+    }).immediate();
     if (this.cachedTxtDocument?.bookId === bookId) {
       this.cachedTxtDocument = null;
     }
+    this.invalidateBookList();
+    return this.getBook(bookId);
+  }
+
+  private updatePrimarySeries(bookId: string, name: string | null) {
+    const collections = new CollectionService(this.db);
+    const current = this.books.getPrimarySeriesId(bookId);
+    const next = name ? collections.createSeries(name).id : null;
+    if (current && !next) collections.removeBookFromSeries(current, bookId);
+    if (next) collections.lockBookInSeries(next, bookId);
+    this.books.setPrimarySeries(bookId, next);
+  }
+
+  private getBookForEdit(bookId: string): BookSummary {
+    const book = this.books.getBook(bookId);
+    if (!book) throw new ReaderError("BOOK_NOT_FOUND", "找不到要修改的书目。");
+    return book;
+  }
+
+  updateBookTags(bookIds: string[], tags: string[], operation: "add" | "remove"): void {
+    const selectedTags = new Set(validateTags(tags));
+    this.db.transaction(() => {
+      for (const bookId of new Set(bookIds)) {
+        const previous = this.getBookForEdit(bookId).tags ?? [];
+        const next = operation === "add"
+          ? [...new Set([...previous, ...selectedTags])]
+          : previous.filter(tag => !selectedTags.has(tag));
+        this.books.setTags(bookId, validateTags(next));
+      }
+    }).immediate();
+    this.invalidateBookList();
+  }
+
+  setCustomCover(bookId: string, bytes: Uint8Array): BookSummary {
+    if (bytes.byteLength > MAX_EPUB_COVER_BYTES || !detectRasterCoverMediaType(bytes)) {
+      throw new ReaderError("INVALID_REQUEST", "请选择不超过 8 MiB 的 PNG、JPEG 或 WebP 封面。");
+    }
+    this.db.transaction(() => {
+      this.getBookForEdit(bookId);
+      this.books.setCustomCover(bookId, randomUUID(), bytes);
+    }).immediate();
+    this.invalidateBookList();
+    return this.getBook(bookId);
+  }
+
+  getCustomCover(bookId: string, coverId: string): Uint8Array | null {
+    return this.books.getCustomCover(bookId, coverId);
+  }
+
+  clearCustomCover(bookId: string): BookSummary {
+    this.db.transaction(() => {
+      this.getBookForEdit(bookId);
+      this.books.clearCustomCover(bookId);
+    }).immediate();
     this.invalidateBookList();
     return this.getBook(bookId);
   }
@@ -438,7 +538,7 @@ export class LibraryService {
   }
 
   private presentBook(book: BookSummary): BookSummary {
-    if (book.format !== "epub") return book;
+    if (book.coverUrl || book.format === "txt") return book;
     const source = this.books.getSourceForBook(book.id);
     if (!source) return book;
 
@@ -487,9 +587,14 @@ export class LibraryService {
     return source;
   }
 
-  async isSourceCurrent(bookId: string, sourceRevision: string) {
+  async isSourceCurrent(bookId: string, sourceRevision: string, validateRetainedLayout = false) {
     const source = this.books.getSourceForBook(bookId);
     if (!source || source.sourceRevision !== sourceRevision || this.recycleJournal?.holdingFor(source)) return false;
+    if (validateRetainedLayout && this.books.getBook(bookId)?.format === "txt") {
+      const settings = new SettingsRepository(this.db);
+      const key = JSON.stringify(settings.getTxtPreferences(bookId) ?? settings.getTxtPreferences());
+      if (this.cachedTxtDocument?.bookId !== bookId || this.cachedTxtDocument.preferencesKey !== key) return false;
+    }
     const facts = await quickFingerprint(source.sourcePath).catch(() => null);
     return Boolean(
       facts
@@ -520,10 +625,14 @@ export class LibraryService {
         await this.importTxt(source.sourcePath);
         source = this.getSourceForBook(bookId);
       }
+      const settings = new SettingsRepository(this.db);
+      const preferences = settings.getTxtPreferences(bookId) ?? settings.getTxtPreferences();
+      const preferencesKey = JSON.stringify(preferences);
       const cached = this.cachedTxtDocument;
       if (
         cached
         && cached.bookId === bookId
+        && cached.preferencesKey === preferencesKey
         && cached.sourceRevision === source.sourceRevision
         && cached.quickFingerprint === source.quickFingerprint
         && cached.fileSize === source.fileSize
@@ -531,13 +640,16 @@ export class LibraryService {
       ) {
         return { ...cached.document, sourceRevision: source.sourceRevision };
       }
-      const document = await openTxt(source.sourcePath, source.sourceRevision, new SettingsRepository(this.db).getTxtEncoding(source.sourceRevision));
+      const document = await (this.compute.openTxt ?? openTxt)(
+        source.sourcePath, source.sourceRevision, settings.getTxtEncoding(source.sourceRevision), preferences?.rule,
+      );
       const current = this.getSourceForBook(bookId);
       if (current.sourceRevision !== source.sourceRevision || current.sourcePath !== source.sourcePath) {
         throw new ReaderError("SOURCE_CHANGED", "读取期间源文件已更新，请重新打开。");
       }
       this.cachedTxtDocument = {
         bookId,
+        preferencesKey,
         sourceRevision: source.sourceRevision,
         quickFingerprint: source.quickFingerprint,
         fileSize: source.fileSize,
@@ -557,6 +669,13 @@ export class LibraryService {
     const document = await this.readDocument(bookId);
     const chapter = document.chapters.find((item) => item.id === chapterId);
     if (!chapter) throw new ReaderError("BOOK_NOT_FOUND", "找不到指定章节。");
-    return { bookId, sourceRevision: document.sourceRevision, chapter, text: document.text.slice(chapter.startOffset, chapter.endOffset), totalCharacters: document.text.length };
+    const settings = new SettingsRepository(this.db);
+    const cleanup = (settings.getTxtPreferences(bookId) ?? settings.getTxtPreferences())?.cleanup;
+    return {
+      bookId, sourceRevision: document.sourceRevision, chapter,
+      text: document.text.slice(chapter.startOffset, chapter.endOffset),
+      totalCharacters: document.text.length,
+      ...(cleanup && { cleanup }),
+    };
   }
 }

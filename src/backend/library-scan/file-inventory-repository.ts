@@ -12,7 +12,7 @@ type InventoryRow = {
   id: string;
   root_id: string;
   relative_path: string;
-  format: "txt" | "epub";
+  format: import("../../shared/book-formats.js").BookFormat;
   file_size: number;
   modified_at: string;
   inventory_status: "cached" | "discovered" | "metadata_pending" | "error" | "missing";
@@ -28,7 +28,7 @@ export type FileInventoryRecord = {
   id: string;
   rootId: string;
   relativePath: string;
-  format: "txt" | "epub";
+  format: import("../../shared/book-formats.js").BookFormat;
   fileSize: number;
   modifiedAt: string;
   inventoryStatus: "cached" | "discovered" | "metadata_pending" | "error" | "missing";

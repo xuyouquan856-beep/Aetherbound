@@ -135,6 +135,8 @@
 .reader-inline-colors button[data-color="pink"] > span {
   background: #cb84ad;
 }
+.reader-inline-colors button[data-color="green"] > span { background: #70cf8b; }
+.reader-inline-colors button[data-color="purple"] > span { background: #a78be8; }
 .reader-inline-colors button > svg {
   position: absolute;
   inset: 7px;

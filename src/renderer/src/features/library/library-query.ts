@@ -32,8 +32,7 @@ function matchesFilter(book: BookSummary, filter: LibraryFilter): boolean {
   if (filter === "unread") return book.progress === 0 && !isFinished(book);
   if (filter === "reading") return book.progress > 0 && !isFinished(book);
   if (filter === "finished") return isFinished(book);
-  if (filter === "epub" || filter === "txt") return book.format === filter;
-  return true;
+  return filter === "all" || book.format === filter;
 }
 
 function stableIdOrder(left: BookSummary, right: BookSummary): number {

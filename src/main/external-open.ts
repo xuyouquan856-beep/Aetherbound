@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { extname, isAbsolute } from "node:path";
 import { publicError } from "../shared/errors.js";
+import { formatFromExtension } from "../shared/book-formats.js";
 import { ExternalOpenEventSchema, type ExternalOpenEvent } from "../shared/external-open.js";
 import { RemoveReadingRecordSchema } from "../shared/reading-records.js";
 import type { MixedImportFile } from "../backend/library/library-import-service.js";
@@ -24,11 +25,11 @@ export function parseExternalOpenArguments(argv: readonly unknown[]): ExternalOp
       continue;
     }
     if (!isAbsolute(arg) || /^[\\/]{2}[.?][\\/]/.test(arg)) continue;
-    const extension = extname(arg).toLowerCase();
-    if (extension !== ".txt" && extension !== ".epub") continue;
+    const format = formatFromExtension(extname(arg));
+    if (!format) continue;
     if (seen.has(arg)) continue;
     seen.add(arg);
-    results.push({ kind: "file", path: arg, format: extension === ".txt" ? "txt" : "epub" });
+    results.push({ kind: "file", path: arg, format });
   }
   return results;
 }

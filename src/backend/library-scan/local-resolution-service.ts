@@ -14,7 +14,7 @@ type InventoryRow = {
   id: string;
   root_id: string;
   relative_path: string;
-  format: "txt" | "epub";
+  format: import("../../shared/book-formats.js").BookFormat;
   file_size: number;
   modified_at: string;
   quick_fingerprint_version: number | null;

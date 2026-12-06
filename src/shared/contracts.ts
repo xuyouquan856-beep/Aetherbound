@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { ReaderErrorCodes } from "./errors.js";
 import type { ReadingRecordsApi } from "./reading-records.js";
+import { TxtCleanupSchema, TxtPreferencesSchema, type TxtPreferences } from "./txt-chapter-rule.js";
+import { BookFormats, PublicationFormats } from "./book-formats.js";
+import { TagsSchema } from "./tags.js";
 
 export const BookPreparationStateSchema = z.enum([
   "queued",
@@ -47,7 +50,7 @@ export type PublicPreparationEvent = z.infer<typeof PublicPreparationEventSchema
  * protocol handler in src/main/protocols/publication-protocol.ts maps exactly these
  * names, and a mismatch rejects the whole book list, so keep the two together.
  */
-export const COVER_RESOURCE_FILE_NAMES = ["cover", "cover-thumb-v2"] as const;
+export const COVER_RESOURCE_FILE_NAMES = ["cover", "cover-thumb-v2", "custom-cover"] as const;
 
 /**
  * Cover URLs are opaque handles into the controlled publication cache. Only the
@@ -72,6 +75,8 @@ const BookSummaryFields = {
   id: z.string().min(1),
   title: z.string().min(1),
   author: z.string().nullable(),
+  seriesName: z.string().nullable().optional(),
+  tags: TagsSchema.optional(),
   availabilityStatus: z.enum(["available", "unavailable"]),
   progress: z.number().min(0).max(1),
   finished: z.boolean().optional(),
@@ -83,7 +88,8 @@ const BookSummaryFields = {
   preparationErrorCode: z.enum(ReaderErrorCodes).nullable().optional(),
 } as const;
 export const TxtBookSummarySchema = z.object({ ...BookSummaryFields, format: z.literal("txt") }).strict();
-export const EpubBookSummarySchema = z.object({ ...BookSummaryFields, format: z.literal("epub") }).strict();
+// Publication books use EPUB locators over their prepared EPUB cache.
+export const EpubBookSummarySchema = z.object({ ...BookSummaryFields, format: z.enum(PublicationFormats) }).strict();
 export type TxtBookSummary = z.infer<typeof TxtBookSummarySchema>;
 export type EpubBookSummary = z.infer<typeof EpubBookSummarySchema>;
 export const BookSummarySchema = z.discriminatedUnion("format", [TxtBookSummarySchema, EpubBookSummarySchema]);
@@ -245,8 +251,12 @@ export const ChapterContentSchema = z.object({
   chapter: ChapterSummarySchema,
   text: z.string(),
   totalCharacters: z.number().int().nonnegative(),
+  cleanup: TxtCleanupSchema.optional(),
 }).strict();
 export type ChapterContent = z.infer<typeof ChapterContentSchema>;
+
+export const TxtPreferencesScopeSchema = z.object({ bookId: z.string().min(1).max(128).optional() }).strict();
+export const SaveTxtPreferencesSchema = TxtPreferencesScopeSchema.extend({ value: TxtPreferencesSchema.nullable() });
 
 export const ReaderCommandIdSchema = z.enum([
   "reader.page.previous",
@@ -368,6 +378,33 @@ export const DefaultReaderShortcutProfile: ReaderShortcutProfileV1 = {
   },
 };
 
+export const ReducedMotionSchema = z.boolean();
+export const CompanionPreferencesSchema = z.object({
+  pinned: z.boolean(), opacity: z.number().int().min(65).max(100), minimal: z.boolean(),
+  bossKey: z.string().trim().regex(/^(?:Ctrl|Alt)(?:\+(?:Ctrl|Alt|Shift))*\+(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))$/)
+    .refine(value => new Set(value.split("+")).size === value.split("+").length),
+  bossEnabled: z.boolean(),
+}).strict();
+export type CompanionPreferences = z.infer<typeof CompanionPreferencesSchema>;
+export const DefaultCompanionPreferences: CompanionPreferences = { pinned: false, opacity: 100, minimal: false, bossKey: "Ctrl+Alt+F8", bossEnabled: false };
+export const CompanionStateSchema = z.object({ preferences: CompanionPreferencesSchema, shortcutAvailable: z.boolean() }).strict();
+export type CompanionState = z.infer<typeof CompanionStateSchema>;
+export const ReadingAnalyticsRequestSchema = z.object({
+  year: z.number().int().min(1970).max(9998), month: z.number().int().min(1).max(12).optional(),
+  collectionId: z.string().min(1).max(128).optional(),
+}).strict();
+export type ReadingAnalyticsRequest = z.infer<typeof ReadingAnalyticsRequestSchema>;
+const readingAmount = z.number().finite().nonnegative();
+const readingRank = z.array(z.object({ id: z.string().optional(), label: z.string(), seconds: readingAmount }).strict()).max(10);
+export const ReadingAnalyticsSchema = z.object({
+  total: readingAmount, week: readingAmount, month: readingAmount, year: readingAmount, streak: readingAmount,
+  finished: readingAmount, reading: readingAmount, quotes: readingAmount,
+  days: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), seconds: readingAmount }).strict()).max(366),
+  books: readingRank, formats: readingRank, tags: readingRank,
+}).strict();
+export type ReadingAnalytics = z.infer<typeof ReadingAnalyticsSchema>;
+export const ReadingCardPngSchema = z.instanceof(Uint8Array).refine(bytes => bytes.byteLength >= 24 && bytes.byteLength <= 4 * 1024 * 1024);
+
 export const ReadingAppearanceSchema = z.object({
   theme: z.enum(["paper", "night", "library"]),
   fontFamily: z.enum(["serif", "sans", "song", "hei", "kai", "original"]),
@@ -424,7 +461,7 @@ export const ImportEpubResultSchema = z.discriminatedUnion("status", [
 ]);
 export type ImportEpubResult = z.infer<typeof ImportEpubResultSchema>;
 
-export const LibraryImportFormatSchema = z.enum(["txt", "epub"]);
+export const LibraryImportFormatSchema = z.enum(BookFormats);
 export type LibraryImportFormat = z.infer<typeof LibraryImportFormatSchema>;
 
 const ImportFileNameSchema = z.string().min(1).max(255)
@@ -489,6 +526,8 @@ export const LibraryUpdateBookRequestSchema = z.object({
   bookId: OpaqueBookIdSchema,
   title: z.string().trim().min(1).max(200),
   author: z.string().trim().max(150).nullable(),
+  seriesName: z.string().trim().min(1).max(200).nullable().optional(),
+  tags: TagsSchema.optional(),
 }).strict();
 export type LibraryUpdateBookRequest = z.infer<typeof LibraryUpdateBookRequestSchema>;
 
@@ -508,6 +547,28 @@ export const CollectionIdSchema = z.string().min(1).max(128)
   .refine((value) => !/[\\/:]/.test(value), "Expected an opaque collection id");
 export const CollectionBookIdsSchema = z.array(OpaqueBookIdSchema).min(1).max(2000)
   .refine((ids) => new Set(ids).size === ids.length, "Book ids must be unique");
+
+export const LibraryBatchReadingStateSchema = z.object({
+  bookIds: CollectionBookIdsSchema,
+  state: LibrarySetReadingStateRequestSchema.shape.state,
+}).strict();
+export const LibraryBatchTagsSchema = z.object({
+  bookIds: CollectionBookIdsSchema,
+  tags: TagsSchema.refine(tags => tags.length > 0),
+  operation: z.enum(["add", "remove"]),
+}).strict();
+export const LibraryDuplicateGroupSchema = z.object({
+  bookIds: z.array(OpaqueBookIdSchema).min(2),
+}).strict();
+export const LibraryMergeDuplicatesSchema = z.object({
+  keepBookId: OpaqueBookIdSchema,
+  duplicateBookIds: CollectionBookIdsSchema,
+}).strict().refine(input => !input.duplicateBookIds.includes(input.keepBookId));
+export const LibraryMergeDuplicatesResultSchema = z.object({ merged: z.number().int().nonnegative() }).strict();
+export type LibraryDuplicateGroup = z.infer<typeof LibraryDuplicateGroupSchema>;
+export type LibraryMergeDuplicatesRequest = z.infer<typeof LibraryMergeDuplicatesSchema>;
+export type LibraryBatchTagsRequest = z.infer<typeof LibraryBatchTagsSchema>;
+export type LibraryBatchReadingStateRequest = z.infer<typeof LibraryBatchReadingStateSchema>;
 
 export const CollectionSummarySchema = z.object({
   id: CollectionIdSchema,
@@ -645,7 +706,7 @@ export const InventoryMetadataSchema = z.object({
   author: z.string().trim().max(300).nullable(),
   language: z.string().trim().max(64).nullable(),
   identifier: z.string().trim().max(500).nullable(),
-  source: z.enum(["txt-head", "epub-opf"]),
+  source: z.enum(["txt-head", "epub-opf", "filename"]),
 }).strict();
 export type InventoryMetadata = z.infer<typeof InventoryMetadataSchema>;
 
@@ -1018,6 +1079,7 @@ export const FulltextSearchResponseSchema = z.array(FulltextSearchResultSchema);
 
 export const FulltextSearchRequestSchema = z.object({
   query: z.string().trim().min(1).max(200),
+  format: LibraryImportFormatSchema.optional(),
   limit: z.number().int().min(1).max(100).default(20),
   offset: z.number().int().min(0).default(0),
 }).strict();
@@ -1029,6 +1091,7 @@ export type ReaderApi = {
   extras?: import("./reader-extras.js").ReaderExtrasApi;
   records?: ReadingRecordsApi;
   app: {
+    prepareStartupReveal?(): Promise<boolean>;
     getInfo(): Promise<AppInfo>;
     setWindowTitleBar?(appearance: import("./window-title-bar.js").WindowTitleBarAppearance): Promise<void>;
     onExternalOpen?(listener: (event: import("./external-open.js").ExternalOpenEvent) => void): () => void;
@@ -1051,6 +1114,12 @@ export type ReaderApi = {
     relocate?(bookId: string): Promise<BookSummary | null>;
     updateBook?(input: LibraryUpdateBookRequest): Promise<BookSummary>;
     setReadingState?(input: LibrarySetReadingStateRequest): Promise<BookSummary>;
+    setReadingStateBatch?(input: LibraryBatchReadingStateRequest): Promise<void>;
+    updateTagsBatch?(input: LibraryBatchTagsRequest): Promise<void>;
+    chooseBookCover?(bookId: string): Promise<BookSummary | null>;
+    clearBookCover?(bookId: string): Promise<BookSummary>;
+    listDuplicates?(): Promise<LibraryDuplicateGroup[]>;
+    mergeDuplicates?(input: LibraryMergeDuplicatesRequest): Promise<z.infer<typeof LibraryMergeDuplicatesResultSchema>>;
     revealInFolder?(bookId: string): Promise<boolean>;
     importDroppedFiles?(files: File[]): Promise<LibraryImportBatchResult>;
     retryPreparation(bookId: string): Promise<void>;
@@ -1089,6 +1158,15 @@ export type ReaderApi = {
     closeSession(bookId: string, sessionId: string, location: ReadingLocationV1 | null): Promise<void>;
   };
   settings: {
+    getReadingAnalytics?(request: ReadingAnalyticsRequest): Promise<ReadingAnalytics>;
+    exportReadingCard?(bytes: Uint8Array): Promise<boolean>;
+    getCompanion?(): Promise<CompanionState>;
+    setCompanion?(value: Partial<CompanionPreferences>): Promise<CompanionState>;
+    onCompanionChanged?(listener: (value: CompanionState) => void): () => void;
+    getReducedMotion?(): Promise<boolean>;
+    setReducedMotion?(value: boolean): Promise<boolean>;
+    getTxtPreferences?(bookId?: string): Promise<TxtPreferences | null>;
+    saveTxtPreferences?(bookId: string | undefined, value: TxtPreferences | null): Promise<void>;
     getAppearance(): Promise<ReadingAppearance>;
     updateAppearance(value: ReadingAppearance): Promise<ReadingAppearance>;
     getShortcuts(): Promise<ReaderShortcutProfileV1>;

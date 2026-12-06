@@ -2,9 +2,11 @@ import { LibraryDialog } from "../shell/LibraryDialog.js";
 import { useEffect, useMemo, useState } from "react";
 import { DownloadSimple, Plus, UploadSimple } from "@phosphor-icons/react";
 import type { BookSummary } from "../../../../shared/contracts.js";
-import type { ReadingRecord, ReadingRecordsApi, SaveReadingRecord } from "../../../../shared/reading-records.js";
-import { formatQuoteMarkdown } from "../../../../shared/quote-markdown.js";
+import { parseRecordTagsInput, ReadingRecordColorSchema, RecordPalette,
+  type ReadingRecord, type ReadingRecordsApi, type SaveReadingRecord } from "../../../../shared/reading-records.js";
+import { formatQuoteMarkdown, formatRecordsMarkdown } from "../../../../shared/quote-markdown.js";
 import { formatQuoteExport, parseQuoteImport, type ImportedQuote } from "./quote-transfer.js";
+import { downloadRecordFile } from "../reader/reading-record-export.js";
 import { ObsidianExport } from "./ObsidianExport.js";
 import "../../styles/quotes.css";
 
@@ -38,19 +40,10 @@ const KIND_LABELS: Record<ReadingRecord["kind"], string> = {
   bookmark: "书签",
 };
 
-function download(name: string, content: string, mime: string) {
-  const url = URL.createObjectURL(new Blob([content], { type: mime }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function payload(record: ReadingRecord): SaveReadingRecord {
   return { id: record.id, kind: record.kind, bookId: record.bookId, bookTitle: record.bookTitle,
     author: record.author, text: record.text, excerpt: record.excerpt, sourceUrl: record.sourceUrl, note: record.note, color: record.color,
-    location: record.location, endLocation: record.endLocation ?? null,
+    location: record.location, endLocation: record.endLocation ?? null, tags: record.tags,
     enabled: record.enabled, pinned: record.pinned };
 }
 
@@ -62,6 +55,9 @@ export function QuoteLibrary({ scoped = false, api, books, onOpenSource, onChang
   const [filter, setFilter] = useState<Filter>("all");
   const [kindFilter, setKindFilter] = useState<KindFilter>(scoped ? "all" : "quote");
   const [bookFilter, setBookFilter] = useState<string>("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [colorFilter, setColorFilter] = useState("");
+  const [exportSelection, setExportSelection] = useState<Set<string>>(() => new Set());
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<ReadingRecord | null>(null);
   const [copiedQuote, setCopiedQuote] = useState<string | null>(null);
@@ -100,14 +96,23 @@ export function QuoteLibrary({ scoped = false, api, books, onOpenSource, onChang
   }, [api, kindFilter, activeRevision]);
 
   const memberIds = useMemo(() => new Set(books.map(book => book.id)), [books]);
-  const filtered = useMemo(() => records.filter((record) => {
-    if (scoped && (!record.bookId || !memberIds.has(record.bookId))) return false;
+  const scopedRecords = useMemo(() => scoped ? records.filter(record => record.bookId && memberIds.has(record.bookId)) : records,
+    [records, scoped, memberIds]);
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const record of scopedRecords) for (const tag of record.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    return [...counts].sort(([left], [right]) => left.localeCompare(right, "zh-CN"));
+  }, [scopedRecords]);
+  const filtered = useMemo(() => scopedRecords.filter((record) => {
     const matchesFilter = filter === "all" || (filter === "enabled" && record.enabled)
       || (filter === "disabled" && !record.enabled) || (filter === "pinned" && record.pinned);
     const matchesBook = !bookFilter || record.bookId === bookFilter;
-    const searchText = `${record.text} ${record.excerpt} ${record.note} ${record.bookTitle} ${record.author ?? ""}`.toLocaleLowerCase();
-    return matchesFilter && matchesBook && searchText.includes(query.trim().toLocaleLowerCase());
-  }), [records, filter, bookFilter, query, scoped, memberIds]);
+    const searchText = `${record.text} ${record.excerpt} ${record.note} ${record.bookTitle} ${record.author ?? ""} ${record.tags?.join(" ") ?? ""}`.toLocaleLowerCase();
+    return matchesFilter && matchesBook && (!tagFilter || record.tags?.includes(tagFilter))
+      && (!colorFilter || record.color === colorFilter) && searchText.includes(query.trim().toLocaleLowerCase());
+  }), [scopedRecords, filter, bookFilter, tagFilter, colorFilter, query]);
+  const selectedForExport = scopedRecords.filter(record => exportSelection.has(record.id));
+  const exportRecords = selectedForExport.length ? selectedForExport : filtered;
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const visible = filtered.slice(Math.min(page, pageCount - 1) * PAGE_SIZE, (Math.min(page, pageCount - 1) + 1) * PAGE_SIZE);
 
@@ -174,7 +179,7 @@ export function QuoteLibrary({ scoped = false, api, books, onOpenSource, onChang
       for (const index of importSelected) {
         const item = importItems[index];
         await api.save({ kind: item.kind ?? "quote", bookId: null, bookTitle: item.bookTitle,
-          author: item.author || null, text: item.text, excerpt: item.excerpt ?? "", sourceUrl: item.sourceUrl ?? "", note: item.note ?? "", color: item.color ?? "cyan",
+          author: item.author || null, text: item.text, excerpt: item.excerpt ?? "", sourceUrl: item.sourceUrl ?? "", note: item.note ?? "", color: item.color ?? "cyan", tags: item.tags,
           location: null, endLocation: null, enabled: item.enabled, pinned: false });
         imported++;
         setImportSelected(current => current.filter(value => value !== index));
@@ -191,12 +196,12 @@ export function QuoteLibrary({ scoped = false, api, books, onOpenSource, onChang
   }
 
   function exportJson() {
-    download("aetherbound-quotes.json", formatQuoteExport(filtered), "application/json");
+    downloadRecordFile("aetherbound-quotes.json", formatQuoteExport(exportRecords), "application/json");
   }
 
   function exportMarkdown() {
-    download("aetherbound-quotes.md", filtered.map((record) =>
-      `> [${KIND_LABELS[record.kind]}] ${record.text.replace(/\n/g, "\n> ")}\n\n— ${record.author || "未署名"}${record.bookTitle ? `，《${record.bookTitle}》` : ""}${record.note ? `\n\n${record.note}` : ""}`).join("\n\n---\n\n"), "text/markdown");
+    const title = books.find(book => book.id === bookFilter)?.title ?? "Aetherbound 阅读记录";
+    downloadRecordFile("aetherbound-quotes.md", formatRecordsMarkdown(exportRecords, title), "text/markdown;charset=utf-8");
   }
 
   return <section className="quote-library" aria-label="摘录库">
@@ -205,8 +210,8 @@ export function QuoteLibrary({ scoped = false, api, books, onOpenSource, onChang
       <div className="quote-library__header-actions">
         {!scoped && <><button type="button" onClick={() => setEditing("new")}><Plus size={17} /> 添加摘录</button>
         <button type="button" onClick={() => { setImportOpen(true); setImportItems([]); setImportMessage(""); }}><UploadSimple size={17} /> 导入</button></>}
-        <button type="button" onClick={exportJson} disabled={!filtered.length}><DownloadSimple size={17} /> JSON</button>
-        <button type="button" onClick={exportMarkdown} disabled={!filtered.length}>Markdown</button>
+        <button type="button" onClick={exportJson} disabled={!exportRecords.length}><DownloadSimple size={17} /> JSON</button>
+        <button type="button" onClick={exportMarkdown} disabled={!exportRecords.length}>Markdown</button>
       </div>
     </header>
     {(error || listError) && <p className="quote-library__error" role="alert">{error || listError}</p>}
@@ -225,6 +230,7 @@ export function QuoteLibrary({ scoped = false, api, books, onOpenSource, onChang
           aria-pressed={kindFilter === key}
           onClick={() => {
             if (key !== kindFilter) {
+              setExportSelection(new Set());
               setKindFilter(key);
               setListRevision((revision) => revision + 1);
             }
@@ -246,7 +252,16 @@ export function QuoteLibrary({ scoped = false, api, books, onOpenSource, onChang
           {books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
         </select></label>
       )}
+      <label>标签<select aria-label="按标签筛选记录" value={tagFilter} onChange={event => { setTagFilter(event.target.value); setPage(0); }}>
+        <option value="">全部标签</option>
+        {tagCounts.map(([tag, count]) => <option key={tag} value={tag}>{tag}（{count}）</option>)}
+      </select></label>
+      <label>颜色<select aria-label="按颜色筛选记录" value={colorFilter} onChange={event => { setColorFilter(event.target.value); setPage(0); }}>
+        <option value="">全部颜色</option>
+        {ReadingRecordColorSchema.options.map(color => <option key={color} value={color}>{RecordPalette[color].label}</option>)}
+      </select></label>
       <span>{filtered.length} 条</span>
+      {selectedForExport.length > 0 && <button type="button" onClick={() => setExportSelection(new Set())}>清除已选 {selectedForExport.length} 条</button>}
     </div>
     {loading ? <p>正在读取摘录…</p> : visible.length ? <div className="quote-library__grid">
       {visible.map((record) => <article className={`quote-card ${record.pinned ? "quote-card--pinned" : ""}`} key={record.id}>
@@ -254,9 +269,20 @@ export function QuoteLibrary({ scoped = false, api, books, onOpenSource, onChang
           {kindFilter !== "quote" && <small className="quote-card__kind-badge">{KIND_LABELS[record.kind]}</small>}
           <blockquote>{record.excerpt || record.text}</blockquote>
           {record.note && <p className="quote-card__note-preview">{record.note}</p>}
+          {record.tags?.length ? <span>{record.tags.join(" · ")}</span> : null}
           <span>{record.author || "未署名"}{record.bookTitle ? ` · ${record.bookTitle}` : ""}</span>
         </button>
         <div className="quote-card__actions">
+          <label><input type="checkbox" aria-label={`选中用于导出：${record.text.slice(0, 40)}`}
+            checked={exportSelection.has(record.id)} onChange={event => {
+              const checked = event.target.checked;
+              setExportSelection(current => {
+                const next = new Set(current);
+                if (checked) next.add(record.id);
+                else next.delete(record.id);
+                return next;
+              });
+            }} />导出</label>
           {record.kind === "quote" && <><label><input type="checkbox" checked={record.enabled} disabled={busy} onChange={(event) => void update(record, { enabled: event.target.checked })} />首页</label>
           <button type="button" aria-pressed={record.pinned} disabled={busy} onClick={() => void update(record, { pinned: !record.pinned, enabled: !record.pinned ? true : record.enabled })}>{record.pinned ? "取消固定" : "固定"}</button></>}
           {record.bookId && record.location && books.some((book) => book.id === record.bookId && book.availabilityStatus === "available") && (
@@ -307,17 +333,19 @@ function QuoteEditor({ record, busy, error, onClose, onSave }: { error: string; 
   const [bookTitle, setBookTitle] = useState(record?.bookTitle ?? "");
   const [note, setNote] = useState(record?.note ?? "");
   const [enabled, setEnabled] = useState(record?.enabled ?? true);
-  const [color, setColor] = useState<"cyan" | "yellow" | "pink">(record?.color ?? "cyan");
+  const [color, setColor] = useState<ReadingRecord["color"]>(record?.color ?? "cyan");
+  const [tagInput, setTagInput] = useState((record?.tags ?? []).join(", "));
+  const tags = parseRecordTagsInput(tagInput);
   const isQuote = !record || record.kind === "quote";
   const longWithoutExcerpt = isQuote && enabled && (excerpt.trim() || text.trim()).length > 220;
   const invalidUrl = Boolean(sourceUrl.trim()) && !/^https?:\/\//i.test(sourceUrl.trim());
   return <LibraryDialog className="quote-modal" labelledBy="quote-editor-title" onDismiss={onClose} dismissible={!busy}>
     <form className="quote-editor" onSubmit={(event) => {
     event.preventDefault();
-    if (!text.trim() && isQuote) return;
+    if ((!text.trim() && isQuote) || !tags.success) return;
     onSave({ ...(record ? payload(record) : { kind: "quote", bookId: null, location: null, endLocation: null, pinned: false }),
       text: text.trim(), excerpt: excerpt.trim(), sourceUrl: sourceUrl.trim(), author: author.trim() || null,
-      bookTitle: bookTitle.trim(), note: note.trim(), color, enabled, pinned: enabled ? record?.pinned ?? false : false });
+      bookTitle: bookTitle.trim(), note: note.trim(), color, tags: tags.data, enabled, pinned: enabled ? record?.pinned ?? false : false });
   }}>
     <div className="quote-modal__head"><h2 id="quote-editor-title">{record ? "编辑" + KIND_LABELS[record.kind] : "添加摘录"}</h2><button type="button" onClick={onClose} aria-label="关闭">×</button></div>
     {isQuote ? <><label>摘录原文<textarea required maxLength={8000} rows={5} value={text} onChange={(event) => setText(event.target.value)} /></label>
@@ -325,10 +353,12 @@ function QuoteEditor({ record, busy, error, onClose, onSave }: { error: string; 
     <div className="quote-editor__row"><label>作者<input maxLength={150} value={author} onChange={(event) => setAuthor(event.target.value)} /></label><label>作品 / 书名<input maxLength={200} value={bookTitle} onChange={(event) => setBookTitle(event.target.value)} /></label></div>
     <label>出处链接（可选）<input type="url" maxLength={2048} value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="https://…" /></label></> : <blockquote>{record.text}</blockquote>}
     <label>感想<textarea maxLength={10000} rows={3} value={note} onChange={(event) => setNote(event.target.value)} /></label>
-    <div className="quote-editor__row"><label>标记颜色<select value={color} onChange={(event) => setColor(event.target.value as typeof color)}><option value="cyan">青色</option><option value="yellow">黄色</option><option value="pink">粉色</option></select></label>{isQuote && <label className="quote-editor__check"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> 参与首页轮换</label>}</div>
+    <label>标签（用逗号分隔）<input maxLength={1200} value={tagInput} onChange={event => setTagInput(event.target.value)} aria-invalid={!tags.success} /></label>
+    <div className="quote-editor__row"><label>标记颜色<select value={color} onChange={(event) => setColor(event.target.value as typeof color)}>{ReadingRecordColorSchema.options.map(value => <option key={value} value={value}>{RecordPalette[value].label}</option>)}</select></label>{isQuote && <label className="quote-editor__check"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> 参与首页轮换</label>}</div>
     {error && <p role="alert" className="quote-library__error">{error}</p>}
     {longWithoutExcerpt && <p className="quote-editor__warning">原文较长，请填写 220 字以内的首页节选，或取消首页轮换。</p>}
     {invalidUrl && <p className="quote-editor__warning">出处链接仅支持 http 或 https。</p>}
-    <div className="quote-modal__actions"><button type="button" onClick={onClose}>取消</button><button type="submit" disabled={busy || (isQuote && !text.trim()) || longWithoutExcerpt || invalidUrl}>保存</button></div>
+    {!tags.success && <p className="quote-editor__warning">最多 24 个标签，每个最多 48 字符。</p>}
+    <div className="quote-modal__actions"><button type="button" onClick={onClose}>取消</button><button type="submit" disabled={busy || (isQuote && !text.trim()) || longWithoutExcerpt || invalidUrl || !tags.success}>保存</button></div>
   </form></LibraryDialog>;
 }

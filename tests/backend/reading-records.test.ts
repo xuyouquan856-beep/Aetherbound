@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { openDatabase } from "../../src/backend/storage/database.js";
+import Database from "better-sqlite3";
+import { migrate, migrations, openDatabase } from "../../src/backend/storage/database.js";
 import { ReadingRecordsService } from "../../src/backend/records/reading-records-service.js";
 
 const roots: string[] = [];
@@ -31,6 +32,53 @@ const input = {
 };
 
 describe("reading records", () => {
+  it("preserves old records and bookmarks when upgrading the color constraint", () => {
+    const db = new Database(":memory:");
+    try {
+      db.pragma("foreign_keys = ON");
+      migrate(db, migrations.filter(migration => migration.version <= 22));
+      const id = "179fb273-ee52-4faa-a488-135c931296c4";
+      db.prepare(`INSERT INTO reading_records(id,kind,book_title,text,note,color,location_json,enabled,pinned,created_at,updated_at)
+        VALUES (?,'bookmark','旧书','原句','原名','pink',?,0,0,'now','now')`).run(id, JSON.stringify(location));
+      migrate(db);
+      expect(new ReadingRecordsService(db).get(id)).toMatchObject({ kind: "bookmark", color: "pink", note: "原名", tags: [], location });
+      expect(db.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+  it("normalizes labels and combines book, tag, kind and color filters", () => {
+    const opened = setup();
+    try {
+      const service = new ReadingRecordsService(opened.db);
+      const record = service.save({ ...input, color: "purple", tags: [" 伏笔 ", "伏笔", "Ａ"] });
+      service.save({ ...input, text: "other", color: "green", tags: ["伏笔"] });
+      expect(record.tags).toEqual(["伏笔", "A"]);
+      expect(service.list({ bookId: "book-1", tag: "伏笔", kind: "quote", color: "purple" }).map(record => record.id)).toEqual([record.id]);
+      expect(service.save({ ...input, id: record.id, color: "purple" }).tags).toEqual(record.tags);
+      expect(service.save({ ...input, id: record.id, color: "purple", tags: [] }).tags).toEqual([]);
+    } finally {
+      opened.close();
+    }
+  });
+  it("uses CFI anchors for a converted book while retaining its source revision", () => {
+    const opened = setup();
+    try {
+      opened.db.prepare("UPDATE books SET format='fb2' WHERE id='book-1'").run();
+      const service = new ReadingRecordsService(opened.db);
+      const anchored = service.save({
+        ...input,
+        location: {
+          ...location, format: "epub",
+          primary: { kind: "epub", spineIndex: 0, spineHref: "chapter-0.xhtml", engineLocator: { kind: "epub-cfi", value: "epubcfi(/6/2!/4/1:0)" } },
+        },
+      });
+      expect(anchored.location).toMatchObject({ format: "epub", sourceRevision: "revision-1" });
+      expect(() => service.save(input)).toThrow(/format does not match/);
+    } finally {
+      opened.close();
+    }
+  });
   it("never resurrects an old thought after an explicit clear and another highlight",()=>{
     const opened=setup();
     try {
@@ -68,6 +116,7 @@ describe("reading records", () => {
     try {
       const service = new ReadingRecordsService(opened.db);
       const quote = service.save({ ...input, note: "收藏备注", excerpt: "首页节选", enabled: false, pinned: true });
+      expect(service.save({ ...input, endLocation: { ...location, primary: { ...location.primary, characterOffset: 17 } } }).id).toBe(quote.id);
       expect(service.save({ ...input, location:{...location,progression:{resource:.6}}, note: "", enabled: true, pinned: false })).toMatchObject({id:quote.id,note:"收藏备注",excerpt:"首页节选",enabled:false,pinned:true});
       const bookmark = service.save({...input,kind:"bookmark",note:"自己取的名字"});
       expect(service.save({...input,kind:"bookmark",note:"默认章节名"})).toMatchObject({id:bookmark.id,note:"自己取的名字"});

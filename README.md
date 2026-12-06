@@ -4,7 +4,7 @@ Aetherbound 是面向 Windows 的本地 TXT / EPUB 阅读器。它提供书库�
 
 ## 安装
 
-在 [GitHub Releases](https://github.com/xuyouquan856-beep/Aetherbound/releases) 下载 `Aetherbound-Setup-*-x64.exe` 并运行。ZIP 可解压后直接运行。更新时请手动下载新版安装包。
+在 [GitHub Releases](https://github.com/xuyouquan856-beep/Aetherbound/releases) 下载 `Aetherbound-Setup-*-x64.exe`，运行安装程序。ZIP 是可解压运行的备用版本。首次公开版本需要手动下载安装更新；目前没有自动更新功能。
 
 安装程序只包含应用程序，不包含小说文件或个人书库。默认数据库与 EPUB 阅读缓存位于当前用户的 `%APPDATA%\Aetherbound`。原始 TXT / EPUB 文件仍保存在你选择的文件夹中；移除书目时，只有明确选择“同时删除原始文件”才会尝试把原文件移入系统回收站。卸载程序不会删除用户数据。
 
@@ -28,8 +28,6 @@ Beta.16 将标记与笔记合为批注，并改用原文旁编辑；最新用法
 Beta.17 的自动分栏、紧凑侧栏和约 50%—300% 界面缩放见 [阅读界面自适应说明](docs/reader-responsive-2026-11-25.md)。
 
 Beta.18 解除了原生窗口的旧尺寸限制，可拖到 480×360，详见 [小窗口阅读说明](docs/reader-small-window-2026-11-25.md)。
-
-Beta.19 保留设置子页返回时的滚动位置，并更新侧栏图标和备份入口。各版本改动见 [更新日志](CHANGELOG.md)。
 
 ## 开发与验证
 

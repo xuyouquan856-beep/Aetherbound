@@ -8,12 +8,15 @@ import { LivingSky } from "../library/LivingSky.js";
 import { LibrarySettings } from "./LibrarySettings.js";
 import "../library/import-notices.css";
 
-export type AppPage = "home" | "books" | "collections" | "uncategorized" | "scan" | "settings" | "search";
+export type AppPage = "home" | "books" | "collections" | "uncategorized" | "scan" | "settings" | "search" | "statistics";
 
 type AppShellProps = {
   page: AppPage;
   viewKey?: string;
   scrollFrozen?: boolean;
+  reducedMotion?: boolean;
+  companionSettings?: ReactNode;
+  onReducedMotionChange?(next: boolean): void;
   books: BookSummary[];
   settingsSubpage?: "quotes" | "reading" | null;
   onSettingsSubpageChange?(subpage: "quotes" | "reading" | null): void;
@@ -49,6 +52,9 @@ export function AppShell({
   onShortcutsChange,
   viewKey = page,
   scrollFrozen = false,
+  reducedMotion = false,
+  companionSettings,
+  onReducedMotionChange,
   search,
   busy,
   onOpenCommands,
@@ -80,7 +86,7 @@ export function AppShell({
     }
   }, [viewKey, scrollFrozen]);
 
-  usePageTransition(pageRef, viewKey, scrollFrozen);
+  usePageTransition(pageRef, viewKey, scrollFrozen, reducedMotion);
 
   function rememberScroll(event: UIEvent<HTMLElement>) {
     if (scrollFrozen) return;
@@ -104,17 +110,20 @@ export function AppShell({
         />);
   return (
     <HomeImportContext.Provider value={toolbar}>
-    <div className={`app-shell app-shell--${page}`} data-page={page} data-collapsed={collapsed} data-motion={motionEnabled && !scrollFrozen ? "on" : "off"}>
+    <div className={`app-shell app-shell--${page}`} data-page={page} data-collapsed={collapsed} data-motion={motionEnabled && !scrollFrozen && !reducedMotion ? "on" : "off"}>
       <Sidebar
         page={page}
         onNavigate={onNavigate}
       />
       <div className="app-shell__workspace">
-        <LivingSky active={motionEnabled && !scrollFrozen} />
+        <LivingSky active={motionEnabled && !scrollFrozen && !reducedMotion} />
         {page !== "home" && toolbar}
         <main className="app-shell__page" ref={pageRef} onScroll={rememberScroll}>{page === "settings" ? <LibrarySettings
           books={books}
           motion={motionEnabled}
+          reducedMotion={reducedMotion}
+          companionSettings={companionSettings}
+          onReducedMotionChange={onReducedMotionChange}
           collapsed={collapsed}
           subpage={settingsSubpage}
           onSubpageChange={changeSettingsSubpage}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, House, Quotes, X } from "@phosphor-icons/react";
-import type { ReadingRecord } from "../../../../shared/reading-records.js";
+import { parseRecordTagsInput, ReadingRecordColorSchema, RecordPalette, type ReadingRecord } from "../../../../shared/reading-records.js";
 
 export type RecordEditorKind = "annotation" | "quote" | "bookmark";
 export type RecordEditorValues = {
@@ -8,6 +8,7 @@ export type RecordEditorValues = {
   color: ReadingRecord["color"];
   excerpt: string;
   enabled: boolean;
+  tagInput?: string;
 };
 
 export function ReaderRecordEditor({
@@ -60,8 +61,10 @@ export function ReaderRecordEditor({
   const update = (next: Partial<RecordEditorValues>) =>
     onChange({ ...values, ...next });
   const longQuote = text.length > 220;
+  const validTags = parseRecordTagsInput(values.tagInput ?? "").success;
   const invalid =
     !canSave ||
+    !validTags ||
     (kind === "bookmark" && !values.note.trim()) ||
     (kind === "quote" && values.enabled && longQuote && !values.excerpt.trim());
   return (
@@ -148,12 +151,12 @@ export function ReaderRecordEditor({
               aria-label="标记颜色"
             >
               <span>标记</span>
-              {(["cyan", "yellow", "pink"] as const).map((color, index) => (
+              {ReadingRecordColorSchema.options.map((color) => (
                 <button
                   key={color}
                   type="button"
                   data-color={color}
-                  aria-label={`${["冰蓝", "浅金", "樱粉"][index]}标记`}
+                  aria-label={`${RecordPalette[color].label}标记`}
                   aria-pressed={values.color === color}
                   onClick={() => update({ color })}
                 >
@@ -237,6 +240,12 @@ export function ReaderRecordEditor({
             </details>
           </>
         )}
+        {kind !== "bookmark" && <label>
+          标签（用逗号分隔）
+          <input maxLength={1200} value={values.tagInput ?? ""} aria-invalid={!validTags}
+            onChange={event => update({ tagInput: event.target.value })} />
+          {!validTags && <small>最多 24 个标签，每个最多 48 字符。</small>}
+        </label>}
       </fieldset>
       {error && (
         <p className="reader-editor-validation" role="alert">

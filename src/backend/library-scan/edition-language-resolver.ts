@@ -5,7 +5,7 @@ export interface EditionAndLanguageInput {
   title: string;
   author?: string;
   dcLanguage?: string;
-  metadataSource: "txt-head" | "epub-opf";
+  metadataSource: import("../../shared/contracts.js").InventoryMetadata["source"];
 }
 
 export interface EditionAndLanguageOutput {

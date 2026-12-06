@@ -1,6 +1,7 @@
 import { Trash, X } from "@phosphor-icons/react";
 import { useState } from "react";
 import { LibraryDialog } from "../shell/LibraryDialog.js";
+import { readShelfDeleteOriginalPreference, writeShelfDeleteOriginalPreference } from "./shelf-preferences.js";
 
 type Props = {
   count: number;
@@ -10,7 +11,13 @@ type Props = {
 };
 
 export function RemoveBooksDialog({ count, busy, onCancel, onConfirm }: Props) {
-  const [deleteOriginal, setDeleteOriginal] = useState(false);
+  const [deleteOriginal, setDeleteOriginal] = useState(readShelfDeleteOriginalPreference);
+
+  function confirm() {
+    writeShelfDeleteOriginalPreference(deleteOriginal);
+    onConfirm(deleteOriginal);
+  }
+
   return (
       <LibraryDialog
         className="confirmation-dialog"
@@ -33,7 +40,7 @@ export function RemoveBooksDialog({ count, busy, onCancel, onConfirm }: Props) {
           <button data-dialog-focus className="button" type="button" onClick={onCancel} disabled={busy}>
             <X size={17} />取消
           </button>
-          <button className="button button--danger" type="button" onClick={() => onConfirm(deleteOriginal)} disabled={busy}>
+          <button className="button button--danger" type="button" onClick={confirm} disabled={busy}>
             <Trash size={17} />{busy ? "正在移出" : "确认移出"}
           </button>
         </div>
