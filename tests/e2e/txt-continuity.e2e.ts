@@ -152,6 +152,8 @@ test("TXT locates the exact line in a long paragraph and returns to the precedin
       return rect.top >= viewport.top && rect.bottom <= viewport.bottom;
     }, needle)).toBe(true);
 
+    await page.getByRole("button", { name: "关闭阅读导航" }).click();
+    await expect(page.getByRole("complementary", { name: "阅读导航" })).toBeHidden();
     await scroller.evaluate(element => element.scrollTo({ top: element.scrollHeight, behavior: "instant" }));
     await page.getByRole("button", { name: "下一页" }).click();
     await expect(page.locator(".reader-chapter-sr")).toHaveText("第二章");
