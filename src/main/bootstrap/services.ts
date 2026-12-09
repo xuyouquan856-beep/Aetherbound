@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import { SyncRuntime } from "../sync-runtime.js";
 import { ReaderExtrasService } from "../reader-extras.js";
 import { createBookTextExtractor } from "../../backend/indexing/book-text-extractor.js";
 import { TextIndexer } from "../../backend/indexing/text-indexer.js";
@@ -84,6 +85,7 @@ export function createServices(dataRoot: string) {
   // readable immediately and were previously never enqueued at all.
   const importer = new LibraryImportService({ admission, preparations, textIndexer });
   const collections = new CustomCollectionService(opened.db, library);
+  const sync = new SyncRuntime(opened, importer, () => library.refreshAfterSync());
 
   const scan = createScanServices(opened, { importer, collections });
 
@@ -101,6 +103,7 @@ export function createServices(dataRoot: string) {
     sessions: new ReadingSessionService(opened.db),
     records: new ReadingRecordsService(opened.db),
     settings: new SettingsRepository(opened.db),
+    sync,
     textIndexer,
     scan,
   };

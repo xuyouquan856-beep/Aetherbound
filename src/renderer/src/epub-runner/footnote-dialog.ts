@@ -9,6 +9,7 @@ export class FootnoteDialog {
   private readonly status = document.createElement("p");
   private preview: any = null;
   private generation = 0;
+  private exitTimer?: ReturnType<typeof setTimeout>;
   private target = "";
   private follow: (href: string) => void = () => undefined;
 
@@ -23,24 +24,39 @@ export class FootnoteDialog {
     const close = document.createElement("button"); close.textContent = "返回阅读";
     const go = document.createElement("button"); go.textContent = "定位脚注原文";
     for (const button of [close, go]) button.style.cssText = "padding:8px 12px;margin:8px;border:1px solid currentColor;border-radius:6px;color:inherit;background:transparent;cursor:pointer;font:inherit";
-    close.addEventListener("click", () => this.close());
+    close.addEventListener("click", () => this.dismiss());
     go.addEventListener("click", () => { const href = this.target; this.close(); this.follow(href); });
     const footer = document.createElement("footer");
     footer.style.cssText = "display:flex;justify-content:flex-end;flex-wrap:wrap;";
     footer.append(go, close);
     this.dialog.append(title, this.status, this.content, footer);
-    this.dialog.addEventListener("cancel", event => { event.preventDefault(); this.close(); });
+    this.dialog.addEventListener("cancel", event => { event.preventDefault(); this.dismiss(); });
     this.dialog.addEventListener("keydown", event => event.stopPropagation());
     document.body.append(this.dialog);
   }
   get open() { return this.dialog.open; }
+  private dismiss() {
+    if (!this.dialog.open) return;
+    if (document.documentElement.hasAttribute("data-reduced-motion") || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      this.close();
+      return;
+    }
+    this.generation++;
+    this.dialog.close();
+    this.exitTimer = setTimeout(() => this.clearPreview(), 100);
+  }
   close() {
     this.generation++;
+    this.dialog.close();
+    this.clearPreview();
+  }
+  private clearPreview() {
+    clearTimeout(this.exitTimer);
+    this.exitTimer = undefined;
     this.preview?.close?.();
     this.preview?.remove?.();
     this.preview = null;
     this.content.replaceChildren();
-    this.dialog.close();
   }
   handle(book: unknown, event: CustomEvent, appearance: ReadingAppearance, follow: (href: string) => void, fallback: () => void) {
     if (!event.detail?.a?.getAttribute) return false;
@@ -50,7 +66,7 @@ export class FootnoteDialog {
     handler.addEventListener("before-render", ({ detail }: CustomEvent) => {
       const view = detail.view;
       if (generation !== this.generation) { view.close(); return; }
-      this.preview?.close?.(); this.preview?.remove?.();
+      this.clearPreview();
       this.preview = view;
       this.follow = follow;
       this.target = event.detail.href;
@@ -80,7 +96,7 @@ export class FootnoteDialog {
         detail.doc.addEventListener("wheel", this.onUserInput, { passive: true });
         detail.doc.addEventListener("keydown", (key: KeyboardEvent) => {
           this.onUserInput();
-          if (key.key === "Escape") { key.preventDefault(); key.stopPropagation(); this.close(); }
+          if (key.key === "Escape") { key.preventDefault(); key.stopPropagation(); this.dismiss(); }
         });
       });
     });

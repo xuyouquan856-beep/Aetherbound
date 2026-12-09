@@ -23,6 +23,7 @@ import { channels } from "../shared/ipc.js";
 import { formatFromFilename } from "../shared/book-formats.js";
 import { extrasChannels } from "../shared/reader-extras.js";
 import { ExternalOpenEventSchema } from "../shared/external-open.js";
+import { RemoteProgressSchema, SyncStatusSchema } from "../shared/sync.js";
 
 export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "removeListener"> & Partial<Pick<IpcRenderer, "send">>): ReaderApi {
   const closeListeners = new Set<() => Promise<void>>();
@@ -32,6 +33,27 @@ export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "remove
     ipc.send?.(channels.appReadyToClose, requestId, outcomes.every(outcome => outcome.status === "fulfilled"));
   });
   return {
+    sync: {
+      get: () => ipc.invoke(channels.syncGet).then(value => SyncStatusSchema.parse(value)),
+      save: input => ipc.invoke(channels.syncSave, input).then(value => SyncStatusSchema.parse(value)),
+      chooseFolder: () => ipc.invoke(channels.syncChooseFolder),
+      test: () => ipc.invoke(channels.syncTest).then(value => SyncStatusSchema.parse(value)),
+      run: () => ipc.invoke(channels.syncRun).then(value => SyncStatusSchema.parse(value)),
+      setActiveBook: bookId => ipc.invoke(channels.syncActiveBook, bookId),
+      onProgress: listener => {
+        const handler = (_event: unknown, value: unknown) => {
+          const parsed = RemoteProgressSchema.safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        };
+        ipc.on(channels.syncProgress, handler);
+        return () => ipc.removeListener(channels.syncProgress, handler);
+      },
+      onUpdated: listener => {
+        const handler = () => listener();
+        ipc.on(channels.syncUpdated, handler);
+        return () => ipc.removeListener(channels.syncUpdated, handler);
+      },
+    },
     extras: {
       indexOverview: () => ipc.invoke(extrasChannels.overview),
       retryIndex: () => ipc.invoke(extrasChannels.retry),
@@ -48,7 +70,6 @@ export function createReaderApi(ipc: Pick<IpcRenderer, "invoke" | "on" | "remove
       removePreset: name => ipc.invoke(extrasChannels.removePreset, { name }),
     },
     app: {
-      prepareStartupReveal: () => ipc.invoke(channels.appPrepareStartupReveal),
       getInfo: () => ipc.invoke(channels.appInfo),
       setWindowTitleBar: appearance => ipc.invoke(channels.appSetWindowTitleBar, appearance),
       onExternalOpen: listener => {

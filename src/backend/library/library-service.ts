@@ -483,6 +483,10 @@ export class LibraryService {
     return this.getBook(bookId);
   }
 
+  refreshAfterSync() {
+    this.invalidateBookList();
+  }
+
   setReadingState(bookId: string, state: "unread" | "finished"): BookSummary {
     const now = new Date().toISOString();
     this.db.transaction(() => {

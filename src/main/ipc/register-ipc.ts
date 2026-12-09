@@ -63,6 +63,7 @@ import { BookDuplicatesService } from "../../backend/library/book-duplicates-ser
 import { MAX_EPUB_COVER_BYTES } from "../../formats/epub/cover.js";
 import { readingAnalytics } from "../../backend/sessions/reading-analytics.js";
 import { runTxtOpenTask } from "../run-reader-compute-task.js";
+import { SaveSyncConfigurationSchema, SyncStatusSchema } from "../../shared/sync.js";
 
 const bookIdSchema = z.string().min(1).max(128).regex(/^[^\\/:]+$/);
 const bookRequest = z.object({ bookId: bookIdSchema }).strict();
@@ -119,18 +120,17 @@ function assertTrustedSender(event: IpcMainInvokeEvent) {
 }
 
 export function registerIpc(services: Services, rendererReady?: (sender: WebContents) => void, companion?: import("../companion-window.js").CompanionWindow) {
-  const startupShown = new WeakSet<BrowserWindow>();
-  register(channels.appPrepareStartupReveal, (payload, event) => validatedHandler(z.void(), z.boolean(), async () => {
-    const window = BrowserWindow.fromWebContents(event.sender);
-    if (!window || startupShown.has(window)) return false;
-    startupShown.add(window);
-    if (window.isVisible()) return true;
-    return new Promise<boolean>(resolve => {
-      const shown = () => { window.removeListener("closed", closed); resolve(true); };
-      const closed = () => { window.removeListener("show", shown); resolve(false); };
-      window.once("show", shown);
-      window.once("closed", closed);
-    });
+  register(channels.syncGet, validatedHandler(z.void(), SyncStatusSchema, () => services.sync.get()));
+  register(channels.syncSave, validatedHandler(SaveSyncConfigurationSchema, SyncStatusSchema, input => services.sync.save(input)));
+  register(channels.syncTest, validatedHandler(z.void(), SyncStatusSchema, () => services.sync.test()));
+  register(channels.syncRun, validatedHandler(z.void(), SyncStatusSchema, () => services.sync.syncNow()));
+  register(channels.syncActiveBook, validatedHandler(bookIdSchema.nullable(), z.void(), bookId => services.sync.setActiveBook(bookId)));
+  register(channels.syncChooseFolder, (payload, event) => validatedHandler(z.void(), z.string().max(2048).nullable(), async () => {
+    const options = { title: "选择本地同步目录", properties: ["openDirectory", "createDirectory"] as ("openDirectory" | "createDirectory")[] };
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const selection = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+    if (selection.canceled || !selection.filePaths[0]) return null;
+    return services.sync.authorizeFolder(await realpath(selection.filePaths[0]));
   })(payload));
   register(channels.readingAnalytics, validatedHandler(ReadingAnalyticsRequestSchema, ReadingAnalyticsSchema, request => readingAnalytics(services.db.db, request)));
   register(channels.readingCardExport, (payload, event) => validatedHandler(ReadingCardPngSchema, z.boolean(), async bytes => {
@@ -188,6 +188,9 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
   register(channels.appSetWindowTitleBar, (payload, event) =>
     validatedHandler(WindowTitleBarAppearanceSchema, z.void(), appearance => {
       setWindowTitleBar(BrowserWindow.fromWebContents(event.sender), appearance);
+      if (appearance.kind === "library") {
+        services.sync?.schedule(5000);
+      }
     })(payload));
   register(channels.appExternalOpenReady, (payload, event) =>
     validatedHandler(z.void(), z.void(), () => rendererReady?.(event.sender))(payload));
@@ -595,7 +598,10 @@ export function registerIpc(services: Services, rendererReady?: (sender: WebCont
   ));
   register(channels.readerChapter, validatedHandler(chapterRequest, ChapterContentSchema, ({ bookId, chapterId }) => services.library.getChapter(bookId, chapterId)));
   register(channels.readerSaveProgress, validatedHandler(saveRequest, z.void(), ({ bookId, sessionId, location }) => services.sessions.heartbeat(sessionId, bookId, location)));
-  register(channels.readerCloseSession, validatedHandler(closeRequest, z.void(), ({ bookId, sessionId, location }) => services.sessions.closeSession(sessionId, bookId, location)));
+  register(channels.readerCloseSession, validatedHandler(closeRequest, z.void(), async ({ bookId, sessionId, location }) => {
+    await services.sessions.closeSession(sessionId, bookId, location);
+    services.sync?.schedule(5000);
+  }));
   register(channels.readerRecordsList, validatedHandler(
     ListReadingRecordsSchema, z.array(ReadingRecordSchema),
     (filter) => services.records.list(filter),

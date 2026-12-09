@@ -5,6 +5,7 @@ import { ShortcutEditor } from "../reader/ShortcutEditor.js";
 import { TxtPreferenceSettings } from "../reader/TxtPreferenceSettings.js";
 import { ArrowCounterClockwise, ArrowLeft, ArrowRight, DownloadSimple, Moon, Quotes, SidebarSimple, SlidersHorizontal, Sparkle, Sun, TextAa } from "@phosphor-icons/react";
 import { useLayoutEffect, useState, useRef, type ReactNode } from "react";
+import { SyncSettings } from "./SyncSettings.js";
 
 type SettingsSubpage = "quotes" | "reading";
 
@@ -147,6 +148,7 @@ export function LibrarySettings({
     <div className="settings-row"><SidebarSimple size={24} /><div><h3>收起侧栏</h3><p>保留导航图标，为书架腾出更多空间。</p></div><button className="settings-switch" role="switch" aria-label="收起侧栏" aria-checked={collapsed} onClick={onCollapsed}><i /></button></div>
     <CrystalAppearanceSettings books={books} />
     <HomeDisplaySettings books={books} />
+    {window.readerApi?.sync && <SyncSettings api={window.readerApi.sync} />}
     {backup?.exportLibraryBackup && backup.restoreLibraryBackup && <section className="library-backup" aria-labelledby="library-backup-title">
       <h2 id="library-backup-title">书库备份与恢复</h2>
       <p>保存书目、进度、标注、珍藏和偏好。原始书籍文件请另行备份。</p>

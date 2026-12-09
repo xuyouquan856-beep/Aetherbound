@@ -5,6 +5,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { ReaderError } from "../../shared/errors.js";
 import { LibraryImportFormatSchema, OpaqueBookIdSchema } from "../../shared/contracts.js";
 import { migrate, migrations, type OpenedDatabase } from "./database.js";
+import { clearSyncReplicationState } from "../sync/state.js";
 
 const RestoreFile = "reader.pending-restore.db";
 const RollbackPreferences = "backupRollbackLocalPreferences";
@@ -62,6 +63,7 @@ export function writeDatabaseSnapshot(db: Database.Database, target: string, pre
 
 export function exportLibraryBackup(opened: Pick<OpenedDatabase, "db">, target: string, localPreferences: Record<string, string>) {
   writeDatabaseSnapshot(opened.db, target, copy => {
+    clearSyncReplicationState(copy);
     // The database snapshot already includes global and per-book TXT preferences
     // from settings, reading records, and custom book metadata including cover blobs.
     // Renderer-local preferences are the only extra input.
@@ -89,6 +91,7 @@ export function stageLibraryRestoreInProfile(root: string, schemaVersion: number
     writeDatabaseSnapshot(candidate, join(root, RestoreFile), copy => {
       const revision = assertBackupSchemaRevision(copy, schemaVersion);
       assertPublicationIdentities(copy, revision >= 13);
+      clearSyncReplicationState(copy);
       copy.prepare("DELETE FROM settings WHERE key=?").run(RollbackPreferences);
       if (preferences) snapshotPreferences(copy, RollbackPreferences, JSON.stringify(preferences));
     });

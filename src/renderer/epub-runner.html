@@ -6,9 +6,21 @@
     <title>EPUB Rendition</title>
     <style>html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent}body>foliate-view{display:block;width:100%;height:100%}.footnote-dialog[open]{display:flex;flex-direction:column}.footnote-dialog::backdrop{background:#08142180}.footnote-dialog button:focus-visible{outline:2px solid currentColor;outline-offset:2px}::view-transition-old(root){animation-duration:160ms}::view-transition-new(root){animation-duration:180ms}::view-transition{pointer-events:none}@media(prefers-reduced-motion:reduce){::view-transition-old(root),::view-transition-new(root){animation:none}}</style>
     <style>
-      html:not([data-reduced-motion]) .footnote-dialog[open] { animation: footnote-in 160ms cubic-bezier(.22,1,.36,1) both; }
-      @keyframes footnote-in { from { opacity: 0; transform: translateY(4px) scale(.96); } }
-      @media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion]) .footnote-dialog[open] { animation: none; } }
+      .footnote-dialog {
+        opacity: 0;
+        transform: translateY(3px) scale(.975);
+        pointer-events: none;
+        /* Keep the closing snapshot visible after the native dialog releases focus. */
+        transition: opacity 100ms cubic-bezier(.22,1,.36,1), transform 100ms cubic-bezier(.22,1,.36,1),
+          display 100ms allow-discrete, overlay 100ms allow-discrete;
+      }
+      .footnote-dialog[open] { opacity: 1; transform: none; pointer-events: auto; transition-duration: 150ms; }
+      .footnote-dialog:not([open])::backdrop { background: transparent; pointer-events: none; }
+      @starting-style {
+        .footnote-dialog[open] { opacity: 0; transform: translateY(3px) scale(.975); }
+      }
+      html[data-reduced-motion] .footnote-dialog { transition: none; }
+      @media (prefers-reduced-motion: reduce) { .footnote-dialog { transition: none; } }
     </style>
   </head>
   <body>

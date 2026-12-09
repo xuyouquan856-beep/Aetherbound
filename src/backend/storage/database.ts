@@ -25,6 +25,7 @@ import { bookMetadataOverrideStatements } from "./migrations/018-book-metadata-o
 import { expandPublicationFormats } from "./migrations/022-publication-formats.js";
 import { readingRecordTagStatements } from "./migrations/023-reading-record-tags.js";
 import { bookDetailStatements } from "./migrations/024-book-details.js";
+import { syncStateStatements } from "./migrations/025-sync-state.js";
 
 export type Migration = { version: number } & (
   { statements: readonly string[] }
@@ -79,6 +80,7 @@ export const migrations: Migration[] = [
   { version: 22, rebuildWithForeignKeysDisabled: expandPublicationFormats },
   { version: 23, statements: readingRecordTagStatements },
   { version: 24, statements: bookDetailStatements },
+  { version: 25, statements: syncStateStatements },
 ];
 
 /** Single source of truth so version assertions do not break on every migration. */

@@ -1088,10 +1088,19 @@ export const LibraryBackupPreferencesSchema = z.record(z.string().regex(/^aether
   .refine(value => Object.keys(value).length <= 20_000 && JSON.stringify(value).length <= 6_000_000);
 
 export type ReaderApi = {
+  sync?: {
+    get(): Promise<import("./sync.js").SyncStatus>;
+    save(input: import("./sync.js").SaveSyncConfiguration): Promise<import("./sync.js").SyncStatus>;
+    chooseFolder(): Promise<string | null>;
+    test(): Promise<import("./sync.js").SyncStatus>;
+    run(): Promise<import("./sync.js").SyncStatus>;
+    setActiveBook(bookId: string | null): Promise<void>;
+    onProgress(listener: (event: import("./sync.js").RemoteProgress) => void): () => void;
+    onUpdated(listener: () => void): () => void;
+  };
   extras?: import("./reader-extras.js").ReaderExtrasApi;
   records?: ReadingRecordsApi;
   app: {
-    prepareStartupReveal?(): Promise<boolean>;
     getInfo(): Promise<AppInfo>;
     setWindowTitleBar?(appearance: import("./window-title-bar.js").WindowTitleBarAppearance): Promise<void>;
     onExternalOpen?(listener: (event: import("./external-open.js").ExternalOpenEvent) => void): () => void;

@@ -51,7 +51,7 @@ import { describeReaderError, type ReaderNoticeModel } from "../errors/public-er
 import { InlineNotice } from "../components/InlineNotice.js";
 import { QuoteLibrary } from "../features/quotes/QuoteLibrary.js";
 import { useExternalOpen } from "./useExternalOpen.js";
-import { ButterflyMark } from "../features/shell/ButterflyMark.js";
+import { StartupIntro } from "../features/shell/StartupIntro.js";
 import { CompanionReaderControls, CompanionSettings } from "../features/shell/CompanionSettings.js";
 import { ReadingAnalyticsPage } from "../features/statistics/ReadingAnalyticsPage.js";
 
@@ -59,18 +59,14 @@ type Props = { api?: ReaderApi };
 
 const LibraryCommandPalette = lazy(() => import("../features/shell/LibraryCommandPalette.js"));
 
-function LoadingLibrary() {
-  return (
-    <main className="library-shell" aria-label="正在载入书库">
-      <header className="library-header"><div className="skeleton skeleton--brand" /><div className="skeleton skeleton--button" /></header>
-      <section className="library-content">
-        <div className="skeleton skeleton--heading" />
-        <div className="skeleton-grid" aria-hidden="true">
-          {[0, 1, 2].map((item) => <div className="skeleton skeleton--book" key={item} />)}
-        </div>
-      </section>
-    </main>
-  );
+function claimStartupReveal() {
+  if (window.location.hash === "#external-startup" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return false;
+  const key = "aetherbound:startup-reveal-done";
+  try {
+    if (window.sessionStorage.getItem(key) === "1") return false;
+    window.sessionStorage.setItem(key, "1");
+    return true;
+  } catch { return false; }
 }
 
 export function App({ api = window.readerApi }: Props) {
@@ -97,7 +93,7 @@ export function App({ api = window.readerApi }: Props) {
     InitialReaderLifecycleState,
   );
   const [loading, setLoading] = useState(true);
-  const [reducedMotion, setReducedMotion] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState<boolean | null>(null);
   const [companion, setCompanion] = useState<CompanionState | null>(null);
   useEffect(() => {
     let mounted = true;
@@ -110,11 +106,11 @@ export function App({ api = window.readerApi }: Props) {
   }
   const [systemReducedMotion, setSystemReducedMotion] = useState(() => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
   const [externalStartup, setExternalStartup] = useState(() => window.location.hash === "#external-startup");
-  const [startupReveal, setStartupReveal] = useState(false);
-  const startupRequest = useRef<Promise<boolean> | undefined>(undefined);
-  const startupEligible = useRef(true);
-  const startupIsExternal = useRef(window.location.hash === "#external-startup");
-  const reduceMotion = reducedMotion || systemReducedMotion;
+  const [startupReveal, setStartupReveal] = useState(claimStartupReveal);
+  const [startupFrameReady, setStartupFrameReady] = useState(false);
+  const [startupIntroFinished, finishStartupIntro] = useState(false);
+  const [startupOverlayFinished, finishStartupOverlay] = useState(false);
+  const reduceMotion = reducedMotion === true || systemReducedMotion;
   useEffect(() => {
     if (window.location.hash !== "#external-startup") return;
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
@@ -128,7 +124,7 @@ export function App({ api = window.readerApi }: Props) {
     }
     stageTransition.current?.skipTransition();
     const root = document.documentElement;
-    root.dataset.readerTransition = appearance.theme === "paper" ? "paper" : "dark";
+    root.dataset.readerTransition = "active";
     const transition = document.startViewTransition(() => flushSync(update));
     stageTransition.current = transition;
     void transition.finished.catch(() => undefined).then(() => {
@@ -155,6 +151,20 @@ export function App({ api = window.readerApi }: Props) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const libraryVisible = !readerState.slot || readerState.slot.phase === "suspended";
   const readerActive = readerState.slot?.phase === "active";
+  useEffect(() => {
+    let live = true;
+    const unsubscribe = api.sync?.onUpdated(() => {
+      void Promise.all([api.library.list(), api.collections.list(), api.collections.listUnorganized()]).then(([books, collections, unorganized]) => {
+        if (!live) return;
+        setBooks(books);
+        setCollections(collections);
+        setUnorganizedBooks(unorganized);
+        setQuoteRevision(value => value + 1);
+      }).catch(() => {});
+      if (libraryVisible) void api.settings.getAppearance().then(value => { if (live) setAppearance(value); }).catch(() => {});
+    });
+    return () => { live = false; unsubscribe?.(); };
+  }, [api, libraryVisible]);
   const [chromeHidden, setChromeHidden] = useState(false);
   const canOpenCommands = !loading && !openingNavigation && libraryVisible;
   const recordsApi = (api as ReaderApi & { records?: ReadingRecordsApi }).records;
@@ -202,13 +212,15 @@ export function App({ api = window.readerApi }: Props) {
 
   useEffect(() => {
     let current = true;
+    void Promise.resolve(api.settings.getReducedMotion?.() ?? false)
+      .catch(() => false)
+      .then(value => { if (current) setReducedMotion(value); });
     Promise.all([
       api.library.list(),
       api.collections.list(),
       api.collections.listUnorganized(),
       api.settings.getAppearance(),
       api.settings.getShortcuts(),
-      api.settings.getReducedMotion?.().catch(() => false) ?? false,
     ])
       .then(([
         nextBooks,
@@ -216,7 +228,6 @@ export function App({ api = window.readerApi }: Props) {
         nextUnorganizedBooks,
         nextAppearance,
         nextShortcuts,
-        nextReducedMotion,
       ]) => {
         if (!current) return;
         setBooks(nextBooks);
@@ -224,7 +235,6 @@ export function App({ api = window.readerApi }: Props) {
         setUnorganizedBooks(nextUnorganizedBooks);
         setAppearance(nextAppearance);
         setShortcuts(nextShortcuts);
-        setReducedMotion(nextReducedMotion);
       })
       .catch((error) => current && setNotice(describeReaderError(error, "library-load")))
       .finally(() => current && setLoading(false));
@@ -246,24 +256,33 @@ export function App({ api = window.readerApi }: Props) {
     return () => media?.removeEventListener?.("change", change);
   }, []);
 
+  const startupAllowed = !reduceMotion && page === "home" && libraryVisible;
+  const startupPending = startupReveal && startupAllowed && !startupIntroFinished;
+  const startupIntroVisible = startupPending && reducedMotion !== null;
   useEffect(() => {
-    if (loading || !startupEligible.current) return;
-    let current = true;
-    startupRequest.current ??= api.app.prepareStartupReveal?.() ?? Promise.resolve(false);
-    void startupRequest.current.then(allowed => {
-      if (!current) return;
-      startupEligible.current = false;
-      if (allowed && !startupIsExternal.current && !reduceMotion && page === "home") {
-        performance.mark("aetherbound-startup-reveal");
-        setStartupReveal(true);
-      }
-    }).catch(() => undefined);
-    return () => { current = false; };
-  }, [api, loading, page, reduceMotion]);
+    if (!startupIntroVisible) return;
+    // Paint the brand before starting the choreography or its countdown.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setStartupFrameReady(true));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [startupIntroVisible]);
+  useEffect(() => {
+    if (!startupIntroVisible || !startupFrameReady) return;
+    const timer = setTimeout(() => finishStartupIntro(true), 860);
+    return () => clearTimeout(timer);
+  }, [startupFrameReady, startupIntroVisible]);
 
+  const libraryStartupReveal = startupReveal && startupAllowed && !startupPending && !loading;
+  const showStartupOverlay = startupReveal && startupAllowed && reducedMotion === false && !startupOverlayFinished;
   useEffect(() => {
-    if (startupReveal && (reduceMotion || page !== "home" || !libraryVisible)) setStartupReveal(false);
-  }, [startupReveal, reduceMotion, page, libraryVisible]);
+    if (!startupReveal) return;
+    if (!startupAllowed) { setStartupReveal(false); return; }
+    if (!libraryStartupReveal) return;
+    performance.mark("aetherbound-startup-reveal");
+    const timer = setTimeout(() => setStartupReveal(false), 1680);
+    return () => clearTimeout(timer);
+  }, [libraryStartupReveal, startupAllowed, startupReveal]);
 
   useEffect(() => api.collections.onFolderImportProgress((value) => {
     setFolderImportProgress(value);
@@ -1056,7 +1075,7 @@ export function App({ api = window.readerApi }: Props) {
       data-reduced-motion={reduceMotion ? "true" : undefined}
       data-reader-chrome-hidden={readerActive && chromeHidden ? "true" : undefined}
       data-companion-minimal={readerActive && companion?.preferences.minimal ? "true" : undefined}
-      data-startup-reveal={startupReveal && !loading && !reduceMotion && page === "home" && libraryVisible ? "true" : undefined}
+      data-startup-reveal={libraryStartupReveal ? "active" : undefined}
       data-theme={appearance.theme}
       onDragEnter={(event) => {
         if (!event.dataTransfer?.types?.includes("Files")) return;
@@ -1110,14 +1129,17 @@ export function App({ api = window.readerApi }: Props) {
           </div>
         </div>
       )}
-      {startupReveal && !loading && !reduceMotion && page === "home" && libraryVisible && (
-        <div className="startup-flight" aria-hidden="true" onAnimationEnd={event => {
-          if (event.target === event.currentTarget) setStartupReveal(false);
-        }}><ButterflyMark className="startup-butterfly" /></div>
-      )}
       {collectionToast && <div className="reader-action-toast library-themed" role="status">已加入珍藏</div>}
       {readerActive && companion && <CompanionReaderControls state={companion} update={updateCompanion} />}
-      {loading ? <LoadingLibrary /> : (
+      {showStartupOverlay && (
+        <StartupIntro
+          playing={startupFrameReady}
+          exiting={libraryStartupReveal}
+          onSkip={() => finishStartupIntro(true)}
+          onExited={() => finishStartupOverlay(true)}
+        />
+      )}
+      {loading || startupPending ? <main className="library-shell" aria-label="正在载入书库" aria-busy="true" /> : (
         <ReaderStage
           phase={readerState.slot?.phase ?? "library"}
           reducedMotion={reduceMotion}

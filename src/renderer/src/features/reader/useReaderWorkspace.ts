@@ -49,6 +49,7 @@ export function useReaderWorkspace(options: Options) {
   const [history, setHistory] = useState<ReadingLocationV1[]>([]);
   const returnLocation = history.at(-1);
   const currentLocation = useRef<ReadingLocationV1 | null>(null);
+  const getLocation = useCallback(() => currentLocation.current, []);
   const rememberLocation = useCallback(() => {
     const location = currentLocation.current;
     if (location?.format === "txt") setHistory(previous => {
@@ -218,7 +219,7 @@ export function useReaderWorkspace(options: Options) {
     if (!api.records) throw new Error("Reading records are unavailable.");
     return api.records.list({ bookId: book.id, relatedText });
   }, []);
-  return { navigationVisible, appearanceVisible, requestLeave, registerLeaveGuard, sourceRevision: options.sourceRevision, bookId: options.book.id, focusedRecord, findRelated, canFindRelated: !!options.api.records, panel, setPanel, appearanceOpen, setAppearanceOpen, toolbarOpen, setToolbarOpen, toggleToolbar, selection, setSelection, clearSelection,
+  return { navigationVisible, appearanceVisible, requestLeave, registerLeaveGuard, sourceRevision: options.sourceRevision, bookId: options.book.id, focusedRecord, findRelated, canFindRelated: !!options.api.records, panel, setPanel, appearanceOpen, setAppearanceOpen, toolbarOpen, setToolbarOpen, toggleToolbar, selection, setSelection, clearSelection, getLocation,
     rememberLocation, records, error, recovery, notice, busy, addBookmark, saveSelection, update, remove, jump, goBack, returnLocation,
     results, search, searchAndJump, searching, searched, cancelSearch, onLocation, applyMarks, refresh, onMarkClick };
 }

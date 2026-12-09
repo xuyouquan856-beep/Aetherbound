@@ -38,6 +38,7 @@ import { useReadingTime } from "./useReadingTime.js";
 import { useAutoScroll } from "./useAutoScroll.js";
 import { ReaderSidebar } from "./ReaderSidebar.js";
 import { ReaderTools } from "./ReaderTools.js";
+import { RemoteProgressToast } from "./RemoteProgressToast.js";
 import { searchTxtBook } from "./reader-book-search.js";
 
 type Props = {
@@ -310,6 +311,7 @@ function TxtReaderView({
         if (candidate.current) queue(candidate.current);
       }}>从这里续读</button></div>}
       <ReaderTools autoScroll={autoScroll} extras={api.extras} tools={tools} title={details.book.title} author={details.book.author} chapter={chapterTitle} onBack={() => tools.requestLeave(()=>void leaveReader())} saveError={settingsError} />
+      <RemoteProgressToast sync={api.sync} bookId={details.book.id} active={active} sourceRevision={details.sourceRevision} getLocation={tools.getLocation} jump={tools.jump} />
       <ReaderSidebar tools={tools} title={details.book.title} epub={false}>
       <ChapterSidebar
         chapters={details.chapters}
@@ -578,6 +580,7 @@ function EpubReaderView({
         onSeekProgression={handleSeekProgression}
         stepWithPageTurns
       />
+      <RemoteProgressToast sync={api.sync} bookId={details.book.id} active={active} sourceRevision={details.sourceRevision} getLocation={tools.getLocation} jump={tools.jump} />
       <ReaderTools autoScroll={autoScroll} extras={api.extras} tools={tools} title={details.book.title} author={details.book.author} chapter={activeTitle} epub onBack={() => tools.requestLeave(()=>void leaveReader())} saveError={settingsError}
         history={{ ...historyState, back: () => rendition.current?.historyBack(), forward: () => rendition.current?.historyForward() }} />
       <ReaderSidebar tools={tools} title={details.book.title} epub>

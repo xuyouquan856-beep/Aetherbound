@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 /** Retain only the departing surface; never delay its logical action or let it receive input. */
-export function TransitionPresence({ children, kind = "dialog" }: { children: ReactNode; kind?: "dialog" | "menu" | "toolbar" }) {
+export function TransitionPresence({ children, kind = "dialog" }: { children: ReactNode; kind?: "dialog" | "menu" | "toolbar" | "selection" }) {
   const visible = Boolean(children);
   const [retained, setRetained] = useState(visible);
   const last = useRef(children);
@@ -11,18 +11,18 @@ export function TransitionPresence({ children, kind = "dialog" }: { children: Re
     const wrapper = root.current;
     if (!wrapper) return;
     const surface = wrapper.querySelector<HTMLElement>('[role="dialog"], [role="menu"], nav') ?? wrapper.firstElementChild as HTMLElement | null;
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const reduced = wrapper.closest("[data-reduced-motion]") || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (visible) setRetained(true);
     if (!surface?.animate || reduced) {
       if (!visible) setRetained(false);
       return;
     }
     let cancelled = false;
-    const transform = kind === "dialog" ? "translateY(12px) scale(.975)" : kind === "menu" ? "translateY(-6px) scale(.97)" : "translateY(-8px)";
+    const transform = kind === "selection" ? "translateY(3px) scale(.975)" : kind === "dialog" ? "translateY(12px) scale(.975)" : kind === "menu" ? "translateY(-6px) scale(.97)" : "translateY(-8px)";
     const animation = surface.animate(visible
       ? [{ opacity: 0, transform }, { opacity: 1, transform: "none" }]
       : [{ opacity: 1, transform: "none" }, { opacity: 0, transform }], {
-      duration: visible ? 230 : 150,
+      duration: kind === "selection" ? (visible ? 150 : 100) : (visible ? 230 : 150),
       easing: "cubic-bezier(.22,1,.36,1)", fill: "both",
     });
     const backdrop = kind === "dialog" && surface.parentElement !== wrapper ? surface.parentElement : null;

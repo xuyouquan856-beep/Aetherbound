@@ -18,6 +18,7 @@ import { setWindowTitleBar } from "./window-title-bar.js";
 import { installWindowZoom } from "./window-zoom.js";
 import { showOriginalRecovery } from "./trash/original-recovery-notice.js";
 import { CompanionWindow } from "./companion-window.js";
+import { RemoteProgressSchema } from "../shared/sync.js";
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "reader-app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -195,7 +196,16 @@ async function startApplication() {
       return true;
     });
   }, companion);
+  services.sync.onProgress(value => {
+    const sender = mainWindow?.webContents;
+    if (sender && !sender.isDestroyed() && isTrustedRendererUrl(sender.getURL())) sender.send(channels.syncProgress, RemoteProgressSchema.parse(value));
+  });
+  services.sync.onUpdated(() => {
+    const sender = mainWindow?.webContents;
+    if (sender && !sender.isDestroyed() && isTrustedRendererUrl(sender.getURL())) sender.send(channels.syncUpdated);
+  });
   createWindow();
+  services.sync.schedule(3000, "pull");
   void showOriginalRecovery(originalRecoveries).catch(() => undefined);
   // One-time upgrade for libraries prepared before cover thumbnails existed.
   // Runs after the window is up and never blocks startup.
@@ -293,7 +303,7 @@ app.on("before-quit", (event) => {
   shutdownStarted = true;
   const activeServices = services;
   void Promise.allSettled([
-    externalOpens.stop(), activeServices.preparations.stop(), activeServices.textIndexer.stop(),
+    externalOpens.stop(), activeServices.preparations.stop(), activeServices.textIndexer.stop(), activeServices.sync.stop(),
   ]).finally(() => {
     activeServices.db.close();
     services = undefined;

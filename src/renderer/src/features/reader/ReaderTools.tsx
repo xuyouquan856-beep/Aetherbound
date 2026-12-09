@@ -444,7 +444,7 @@ export function ReaderTools({
           )}
         </div>
       )}
-      {t.selection && showSelection && (
+      <TransitionPresence kind="selection">{t.selection && showSelection && (
         <div
           ref={selectionToolbar}
           className="reader-selection-tools"
@@ -521,7 +521,7 @@ export function ReaderTools({
             <X size={16} />
           </button>
         </div>
-      )}
+      )}</TransitionPresence>
       {relatedQuery && (
         <RelatedReadingDialog
           key={relatedQuery}
